@@ -27,6 +27,12 @@ jobs:
       - name: Check out source branch
         uses: actions/checkout@v6
 
+      - name: Check out packaging fixes
+        uses: actions/checkout@v6
+        with:
+          ref: multitab-v1.0-package
+          path: packaging-fixes
+
       - name: Set up Python 3.14 x64
         uses: actions/setup-python@v6
         with:
@@ -58,6 +64,17 @@ jobs:
           if (-not (Test-Path (Join-Path $root "packaging/build_windows.ps1"))) {
             throw "The source archive does not contain packaging/build_windows.ps1 at the expected path."
           }
+
+          # Apply the Windows named-pipe shutdown fix before running the tests.
+          $patch = Join-Path $env:GITHUB_WORKSPACE "packaging-fixes/patches/fix_single_instance_release.py"
+          if (-not (Test-Path -LiteralPath $patch -PathType Leaf)) {
+            throw "The single-instance shutdown patch is missing: $patch"
+          }
+          python $patch $root
+          if ($LASTEXITCODE -ne 0) {
+            throw "Single-instance shutdown patch failed with exit code $LASTEXITCODE"
+          }
+
           "SOURCE_ROOT=$root" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
