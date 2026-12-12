@@ -66,6 +66,8 @@ jobs:
           if (-not (Test-Path (Join-Path $root "packaging/build_windows.ps1"))) {
             throw "The source archive does not contain packaging/build_windows.ps1 at the expected path."
           }
+          python (Join-Path $env:GITHUB_WORKSPACE "packaging-branch/patches/fix_single_instance_release.py") $root
+          if ($LASTEXITCODE -ne 0) { throw "Single-instance shutdown patch failed" }
           "SOURCE_ROOT=$root" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
