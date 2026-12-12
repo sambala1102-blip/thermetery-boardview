@@ -26,6 +26,14 @@ jobs:
     steps:
       - name: Check out packaging branch
         uses: actions/checkout@v6
+        with:
+          path: packaging-branch
+
+      - name: Check out source archive from main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          path: source-archive
 
       - name: Set up Python 3.14 x64
         uses: actions/setup-python@v6
@@ -47,9 +55,9 @@ jobs:
             throw "Invalid version: $version"
           }
 
-          $archive = Join-Path $env:GITHUB_WORKSPACE "Thermetery-Boardviewer-MultiTab-V1.0-source.zip"
+          $archive = Join-Path $env:GITHUB_WORKSPACE "source-archive/Thermetery-Boardviewer-MultiTab-V1.0-source.zip"
           if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-            throw "Upload Thermetery-Boardviewer-MultiTab-V1.0-source.zip to the root of branch multitab-v1.0-package first."
+            throw "The source archive is missing from main. Check that Thermetery-Boardviewer-MultiTab-V1.0-source.zip is present at the repository root on main."
           }
 
           $sourceDir = Join-Path $env:RUNNER_TEMP "multitab-source"
