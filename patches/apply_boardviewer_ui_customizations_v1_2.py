@@ -20,7 +20,13 @@ canvas = canvas.replace(
     '        self._net_nodes = ()\n'
     '        self._net_highlight = set()\n',
 )
-if canvas.count('        self._net_nodes = ()\n') != 4:
+canvas = canvas.replace(
+    '            self._selected_net: Optional[str] = None\n',
+    '            self._selected_net: Optional[str] = None\n'
+    '            self._net_nodes = ()\n'
+    '            self._net_highlight = set()\n',
+)
+if canvas.count('        self._net_nodes = ()\n') != 1 or canvas.count('            self._net_nodes = ()\n') != 1:
     raise SystemExit("Could not initialize selected-net state in both render tiers")
 
 
@@ -64,12 +70,14 @@ cpu_new = '''    def set_selected_net(self, net_name: Optional[str]) -> None:
 canvas = replace_once(canvas, cpu_old, cpu_new, "CPU selected-net state")
 
 # BoardCanvasGL is a separate CanvasCommon subclass. Give it the same API.
-gl_anchor = '''        def set_board(self, board: BoardModel) -> None:
+gl_old = '''        def set_selected_net(self, net_name: Optional[str]) -> None:
+            if net_name == self._selected_net:
+                return
+            self._selected_net = net_name
+            if self._show_traces:
+                self._schedule_redraw()
 '''
-gl_pos = canvas.find(gl_anchor, canvas.find("class BoardCanvasGL"))
-if gl_pos < 0:
-    raise SystemExit("Could not find BoardCanvasGL.set_board")
-gl_method = '''        def set_selected_net(self, net_name: Optional[str]) -> None:
+gl_new = '''        def set_selected_net(self, net_name: Optional[str]) -> None:
             self._selected_net = net_name
             nodes = self.board.signals.get(net_name, ()) if net_name else ()
             self._net_nodes = tuple(nodes)
@@ -82,10 +90,8 @@ gl_method = '''        def set_selected_net(self, net_name: Optional[str]) -> No
                 | self._net_highlight
             )
             self._schedule_redraw()
-
-
 '''
-canvas = canvas[:gl_pos] + gl_method + canvas[gl_pos:]
+canvas = replace_once(canvas, gl_old, gl_new, "GL selected-net state")
 
 # Ensure a new board clears the old net state in both render tiers.
 canvas = canvas.replace(
@@ -97,7 +103,7 @@ canvas = canvas.replace(
     '            self._selected_net = None\n            self._net_nodes = ()\n            self._net_highlight = set()\n            self._show_traces = False\n',
 )
 # There are two set_board implementations; both must be reset.
-if canvas.count('        self._net_nodes = ()\n') != 2:
+if canvas.count('        self._net_nodes = ()\n') != 4:
     raise SystemExit("Expected to reset net selection in both render tiers")
 
 # Preserve the existing manual-highlight API while keeping net highlights.
