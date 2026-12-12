@@ -69,9 +69,20 @@ if "_STOP = b" not in source:
     source = source.replace(anchor, anchor + "_STOP = b\"__thermetery_boardviewer_stop__\"\n", 1)
 if old_serve not in source:
     raise SystemExit("Cannot find _serve block; source version differs.")
-if old_close not in source:
-    raise SystemExit("Cannot find close block; source version differs.")
+# Source ZIP revisions may add bookkeeping to close(), so replace the
+# method by its class-level boundary rather than matching one exact body.
+import re
+
+close_pattern = re.compile(
+    r"(?ms)^    def close\\(self\\s*\\)(?:\\s*->[^:\\n]+)?:\\n.*?(?=^    def \\w+\\s*\\(|^class \\w+|\\Z)"
+)
+match = close_pattern.search(source)
+if not match:
+    # Include a useful diagnostic rather than silently building with old code.
+    signatures = re.findall(r"(?m)^    def \\w+\\([^\\n]*", source)
+    raise SystemExit("Cannot locate class-level close(self) method. Methods found: " + repr(signatures))
 source = source.replace(old_serve, new_serve, 1)
-source = source.replace(old_close, new_close, 1)
-target.write_text(source, encoding="utf-8", newline="\n")
+source = source[:match.start()] + new_close + "\\n" + source[match.end():]
+compile(source, str(target), "exec")
+target.write_text(source, encoding="utf-8", newline="\\n")
 print("PATCH_OK: single_instance.py close now wakes and joins the server thread")
