@@ -164,15 +164,16 @@ canvas = replace_once(canvas, cpu_anchor, cpu_pin_helper + cpu_anchor,
 cpu_call = '''            if self._selected_refdes:
                 c = self.board.components.get(self._selected_refdes)
 '''
-canvas = replace_once(
-    canvas,
+if cpu_call not in canvas:
+    raise SystemExit("Could not locate CPU redraw insertion point")
+canvas = canvas.replace(
     cpu_call,
     '''            self._draw_net_pins(w, h)
 
             if self._selected_refdes:
                 c = self.board.components.get(self._selected_refdes)
 ''',
-    "CPU net-pin overlay call",
+    1,
 )
 
 gl_pin_helper = '''        def _draw_net_pins_gl(self, canvas, w: int, h: int) -> None:
