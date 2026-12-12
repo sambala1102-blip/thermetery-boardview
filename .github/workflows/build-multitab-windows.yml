@@ -10,7 +10,7 @@ on:
       version:
         description: Package version
         required: true
-        default: 1.0.0
+        default: 1.2.0
         type: string
 
 permissions:
@@ -52,7 +52,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version = if ([string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { "1.1.0" } else { $env:INPUT_VERSION.Trim() }
+          $version = if ([string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { "1.2.0" } else { $env:INPUT_VERSION.Trim() }
           if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
             throw "Invalid version: $version"
           }
@@ -133,7 +133,7 @@ jobs:
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ThermeteryBoardviewer-MultiTab-${{ inputs.version }}-windows-x64
+          name: ThermeteryBoardviewer-MultiTab-${V1.2-windows-x64
           path: |
             release/*.exe
             release/*.zip
