@@ -1,0 +1,101 @@
+name: Build Multi-Tab Windows package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version
+        required: true
+        default: 1.0.0
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Check out source branch
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.14 x64
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          architecture: x64
+
+      - name: Set up MSVC x64 compiler
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Validate and extract Multi-Tab source archive
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:INPUT_VERSION.Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
+            throw "Invalid version: $version"
+          }
+
+          $archive = Join-Path $env:GITHUB_WORKSPACE "Thermetery-Boardviewer-MultiTab-V1.0-source.zip"
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw "Source ZIP not found in the repository root."
+          }
+
+          $sourceDir = Join-Path $env:RUNNER_TEMP "multitab-source"
+          Expand-Archive -LiteralPath $archive -DestinationPath $sourceDir -Force
+          $root = Join-Path $sourceDir "thermetery-boardview-main"
+          if (-not (Test-Path (Join-Path $root "packaging/build_windows.ps1"))) {
+            throw "The source archive does not contain packaging/build_windows.ps1 at the expected path."
+          }
+          "SOURCE_ROOT=$root" >> $env:GITHUB_ENV
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build Windows installer and portable ZIP
+        run: |
+          Push-Location $env:SOURCE_ROOT
+          try {
+            $env:BOARDVIEWER_BUILD_PYTHON = (Get-Command python.exe).Source
+            & .\packaging\build_windows.ps1 -Version $env:RELEASE_VERSION -OutputDir (Join-Path $env:GITHUB_WORKSPACE "release") -Clean
+            if ($LASTEXITCODE -ne 0) { throw "Windows packaging script failed with exit code $LASTEXITCODE" }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Verify output files
+        run: |
+          $expected = @(
+            "ThermeteryBoardviewer-$env:RELEASE_VERSION-windows-x64-setup.exe",
+            "ThermeteryBoardviewer-$env:RELEASE_VERSION-windows-x64-portable.zip",
+            "SHA256SUMS.txt"
+          )
+          foreach ($name in $expected) {
+            $path = Join-Path $env:GITHUB_WORKSPACE "release\$name"
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing expected artifact: $path"
+            }
+          }
+          Get-Content (Join-Path $env:GITHUB_WORKSPACE "release\SHA256SUMS.txt")
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThermeteryBoardviewer-MultiTab-${{ inputs.version }}-windows-x64
+          path: |
+            release/*.exe
+            release/*.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
