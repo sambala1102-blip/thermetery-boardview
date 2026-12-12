@@ -194,7 +194,7 @@ panels = replace_once(
 
 for source, path in ((canvas, canvas_path), (viewer, viewer_path), (panels, panels_path)):
     compile(source, str(path), "exec")
-    path.write_text(source, encoding="utf-8", newline="\\n")
+    path.write_text(source, encoding="utf-8", newline="\n")
 
 print("PATCH_OK: black canvas, white component outlines, zoom-scaled labels, "
       "right-side compact panels, and whole-net component highlighting")
