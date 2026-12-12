@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - boardviewer-ui-custom-v1.1
+      - boardviewer-ui-custom-v1.2
   workflow_dispatch:
     inputs:
       version:
@@ -87,6 +88,16 @@ jobs:
           python $uiPatch $root
           if ($LASTEXITCODE -ne 0) {
             throw "Boardviewer UI customization patch failed with exit code $LASTEXITCODE"
+          }
+
+          # Apply V1.2 rendering, selected-net pin overlay, and compact-panel fixes.
+          $uiPatchV12 = Join-Path $env:GITHUB_WORKSPACE "patches/apply_boardviewer_ui_customizations_v1_2.py"
+          if (-not (Test-Path -LiteralPath $uiPatchV12 -PathType Leaf)) {
+            throw "V1.2 UI customization patch is missing: $uiPatchV12"
+          }
+          python $uiPatchV12 $root
+          if ($LASTEXITCODE -ne 0) {
+            throw "Boardviewer V1.2 patch failed with exit code $LASTEXITCODE"
           }
 
           "SOURCE_ROOT=$root" >> $env:GITHUB_ENV
