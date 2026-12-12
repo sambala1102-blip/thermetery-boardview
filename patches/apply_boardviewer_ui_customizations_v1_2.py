@@ -14,21 +14,22 @@ viewer = viewer_path.read_text(encoding="utf-8")
 panels = panels_path.read_text(encoding="utf-8")
 
 # Both CPU and GL canvases start with an empty selected-net overlay.
-canvas = canvas.replace(
-    '        self._selected_net: Optional[str] = None\n',
-    '        self._selected_net: Optional[str] = None\n'
-    '        self._net_nodes = ()\n'
-    '        self._net_highlight = set()\n',
+canvas, cpu_init_count = re.subn(
+    r"(?m)^ {8}self\._selected_net: Optional\[str\] = None$",
+    lambda m: (m.group(0) + "\n        self._net_nodes = ()"
+               + "\n        self._net_highlight = set()"),
+    canvas,
 )
-canvas = canvas.replace(
-    '            self._selected_net: Optional[str] = None\n',
-    '            self._selected_net: Optional[str] = None\n'
-    '            self._net_nodes = ()\n'
-    '            self._net_highlight = set()\n',
+canvas, gl_init_count = re.subn(
+    r"(?m)^ {12}self\._selected_net: Optional\[str\] = None$",
+    lambda m: (m.group(0) + "\n            self._net_nodes = ()"
+               + "\n            self._net_highlight = set()"),
+    canvas,
 )
-if (not re.search(r"(?m)^        self\._net_nodes = \(\)$", canvas)
-        or not re.search(r"(?m)^            self\._net_nodes = \(\)$", canvas)):
-    raise SystemExit("Could not initialize selected-net state in both render tiers")
+if cpu_init_count != 1 or gl_init_count != 1:
+    raise SystemExit(
+        f"Could not initialize both render tiers (CPU={cpu_init_count}, GL={gl_init_count})"
+    )
 
 
 def replace_once(source: str, old: str, new: str, label: str) -> str:
@@ -347,10 +348,6 @@ for marker in required:
         raise SystemExit(f"Required V1.2 implementation missing: {marker}")
 
 for source, path in ((canvas, canvas_path), (viewer, viewer_path), (panels, panels_path)):
-    if path == canvas_path:
-        for line_no, line in enumerate(source.splitlines(), 1):
-            if 2375 <= line_no <= 2410:
-                print(f"V12_DEBUG {line_no}: {line}")
     compile(source, str(path), "exec")
     path.write_text(source, encoding="utf-8", newline="\n")
 
