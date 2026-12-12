@@ -104,7 +104,8 @@ canvas = canvas.replace(
     '            self._selected_net = None\n            self._net_nodes = ()\n            self._net_highlight = set()\n            self._show_traces = False\n',
 )
 # There are two set_board implementations; both must be reset.
-if canvas.count('        self._net_nodes = ()\n') != 4:
+if (len(re.findall(r"(?m)^ {8}self\._net_nodes = \(\)$", canvas)) != 2
+        or len(re.findall(r"(?m)^ {12}self\._net_nodes = \(\)$", canvas)) != 2):
     raise SystemExit("Expected to reset net selection in both render tiers")
 
 # Preserve the existing manual-highlight API while keeping net highlights.
