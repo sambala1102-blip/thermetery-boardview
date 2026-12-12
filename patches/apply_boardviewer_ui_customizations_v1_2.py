@@ -96,7 +96,7 @@ canvas = replace_once(canvas, gl_old, gl_new, "GL selected-net state")
 
 # Ensure a new board clears the old net state in both render tiers.
 canvas, reset_count = re.subn(
-    r"(?m)^(\s*)self\._selected_net = None$",
+    r"(?m)^([ \t]*)self\._selected_net = None$",
     lambda m: (m.group(0) + "\n" + m.group(1) + "self._net_nodes = ()"
                + "\n" + m.group(1) + "self._net_highlight = set()"),
     canvas,
