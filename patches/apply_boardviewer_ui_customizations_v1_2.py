@@ -95,18 +95,14 @@ gl_new = '''        def set_selected_net(self, net_name: Optional[str]) -> None:
 canvas = replace_once(canvas, gl_old, gl_new, "GL selected-net state")
 
 # Ensure a new board clears the old net state in both render tiers.
-canvas = canvas.replace(
-    '        self._selected_net = None\n        self._show_traces = False\n',
-    '        self._selected_net = None\n        self._net_nodes = ()\n        self._net_highlight = set()\n        self._show_traces = False\n',
+canvas, reset_count = re.subn(
+    r"(?m)^(\s*)self\._selected_net = None$",
+    lambda m: (m.group(0) + "\n" + m.group(1) + "self._net_nodes = ()"
+               + "\n" + m.group(1) + "self._net_highlight = set()"),
+    canvas,
 )
-canvas = canvas.replace(
-    '            self._selected_net = None\n            self._show_traces = False\n',
-    '            self._selected_net = None\n            self._net_nodes = ()\n            self._net_highlight = set()\n            self._show_traces = False\n',
-)
-# There are two set_board implementations; both must be reset.
-if (len(re.findall(r"(?m)^ {8}self\._net_nodes = \(\)$", canvas)) != 2
-        or len(re.findall(r"(?m)^ {12}self\._net_nodes = \(\)$", canvas)) != 2):
-    raise SystemExit("Expected to reset net selection in both render tiers")
+if reset_count != 2:
+    raise SystemExit(f"Expected two set_board net resets, found {reset_count}")
 
 # Preserve the existing manual-highlight API while keeping net highlights.
 canvas = re.sub(
