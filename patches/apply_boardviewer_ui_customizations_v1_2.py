@@ -229,15 +229,15 @@ canvas = canvas[:gl_redraw_start] + gl_block
 canvas = re.sub(
     r'font_size = \(max\(7, min\(18, int\(9 \* \(self\.zoom \*\* 0\.45\)\)\)\)\s*'
     r'if label else max\(8, min\(11,\s*int\(min\(poly_w, poly_h\) / 12\)\)\) \)',
-    'font_size = (max(8, min(30, int(10 * (self.zoom ** 0.65))))\\n'
+    'font_size = (max(8, min(30, int(10 * (self.zoom ** 0.65))))\n'
     '                                 if label else max(8, min(26, int(8 * (self.zoom ** 0.60)))) )',
     canvas,
 )
 # If the V1.1 patch left the original CPU formula in place, update that too.
 canvas = canvas.replace(
-    'font_size = 9 if label else max(8, min(11,\\n'
+    'font_size = 9 if label else max(8, min(11,\n'
     '                                                            int(min(poly_w, poly_h) / 12)))',
-    'font_size = (max(8, min(30, int(10 * (self.zoom ** 0.65))))\\n'
+    'font_size = (max(8, min(30, int(10 * (self.zoom ** 0.65))))\n'
     '                                 if label else max(8, min(26, int(8 * (self.zoom ** 0.60)))))',
 )
 canvas = canvas.replace(
@@ -249,21 +249,21 @@ canvas = canvas.replace(
     'font=("Consolas", max(8, min(30, int(10 * (self.zoom ** 0.65)))), "bold"),',
 )
 canvas = canvas.replace(
-    'font_size = (max(7.0, min(18.0, 9.0 * (self.zoom ** 0.45)))\\n'
-    '                                     if want_label else max(\\n'
-    '                                         8.0, min(11.0, min(poly_w, poly_h) / 12.0),\\n'
+    'font_size = (max(7.0, min(18.0, 9.0 * (self.zoom ** 0.45)))\n'
+    '                                     if want_label else max(\n'
+    '                                         8.0, min(11.0, min(poly_w, poly_h) / 12.0),\n'
     '                                     ))',
-    'font_size = (max(8.0, min(30.0, 10.0 * (self.zoom ** 0.65)))\\n'
-    '                                     if want_label else max(\\n'
-    '                                         8.0, min(26.0, 8.0 * (self.zoom ** 0.60)),\\n'
+    'font_size = (max(8.0, min(30.0, 10.0 * (self.zoom ** 0.65)))\n'
+    '                                     if want_label else max(\n'
+    '                                         8.0, min(26.0, 8.0 * (self.zoom ** 0.60)),\n'
     '                                     ))',
 )
 # GL fallback dot labels use a cached fixed font; create a zoom-aware font.
 canvas = canvas.replace(
-    '                font = self._font_label\\n'
+    '                font = self._font_label\n'
     '                # Anchor west; baseline-aligned manual offset.',
-    '                font = _skia.Font(self._typeface, max(8.0, min(30.0, 10.0 * (self.zoom ** 0.65))))\\n'
-    '                font.setEdging(_skia.Font.Edging.kAntiAlias)\\n'
+    '                font = _skia.Font(self._typeface, max(8.0, min(30.0, 10.0 * (self.zoom ** 0.65))))\n'
+    '                font.setEdging(_skia.Font.Edging.kAntiAlias)\n'
     '                # Anchor west; baseline-aligned manual offset.',
 )
 if "max(7, min(18, int(9 * (self.zoom ** 0.45))))" in canvas:
@@ -285,8 +285,8 @@ viewer = replace_once(
 )
 viewer = replace_once(
     viewer,
-    '        paned.add(canvas_frame, weight=6)\\n',
-    '        paned.add(canvas_frame, weight=8)\\n',
+    '        paned.add(canvas_frame, weight=6)\n',
+    '        paned.add(canvas_frame, weight=8)\n',
     "board canvas width weight",
 )
 
@@ -325,6 +325,6 @@ for marker in required:
 
 for source, path in ((canvas, canvas_path), (viewer, viewer_path), (panels, panels_path)):
     compile(source, str(path), "exec")
-    path.write_text(source, encoding="utf-8", newline="\\n")
+    path.write_text(source, encoding="utf-8", newline="\n")
 
 print("PATCH_V1_2_OK: zoom labels, whole-net component and pin highlighting, compact right panel")
