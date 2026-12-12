@@ -26,7 +26,8 @@ canvas = canvas.replace(
     '            self._net_nodes = ()\n'
     '            self._net_highlight = set()\n',
 )
-if canvas.count('        self._net_nodes = ()\n') != 1 or canvas.count('            self._net_nodes = ()\n') != 1:
+if (not re.search(r"(?m)^        self\._net_nodes = \(\)$", canvas)
+        or not re.search(r"(?m)^            self\._net_nodes = \(\)$", canvas)):
     raise SystemExit("Could not initialize selected-net state in both render tiers")
 
 
