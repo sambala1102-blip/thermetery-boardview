@@ -44,3 +44,13 @@ def test_rotation():
     b.signals["GND"] = [("C0", "2")]
     xs, ys = _canvas(b)._net_pin_points()
     assert abs(xs[0] - 0.0) < 1e-6 and abs(ys[0] - 15.0) < 1e-6
+
+
+def test_net_components_unique_and_layer_filtered():
+    b = _board(4)
+    b.signals["GND"].append(("C0", "2"))            # duplicate comp
+    c = _canvas(b)
+    refs = [x for x in c._net_components()]
+    assert len(refs) == 4 and len({id(x) for x in refs}) == 4
+    c._view_layer = "BOTTOM"
+    assert len(c._net_components()) == 1

@@ -782,6 +782,43 @@ class CanvasCommon:
         self._net_pin_cache = (key, xs, ys)
         return xs, ys
 
+    def _net_components(self) -> List[Component]:
+        """Components of the selected net that sit on the layer in view
+        (cached next to the pin points)."""
+        net = self._selected_net
+        sigs = getattr(self.board, "signals", None)
+        if not net or not sigs or net not in sigs:
+            return []
+        key = (id(self.board), net, self._view_layer)
+        cache = getattr(self, "_net_comp_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        seen = set()
+        out: List[Component] = []
+        for refdes, _pin in sigs[net]:
+            if refdes in seen:
+                continue
+            seen.add(refdes)
+            c = self.board.components.get(refdes)
+            if c is not None and c.layer == self._view_layer:
+                out.append(c)
+        self._net_comp_cache = (key, out)
+        return out
+
+    def _net_visible_polys(self, w: int, h: int):
+        """Screen polygons (flat coordinate lists) of the selected net's
+        components that are on screen and at least 3 px big."""
+        for c in self._net_components():
+            poly = self._component_polygon_screen(c, w, h)
+            if not poly:
+                continue
+            x0, y0, x1, y1 = self._bbox_of_points(poly)
+            if x1 < -10 or x0 > w + 10 or y1 < -10 or y0 > h + 10:
+                continue
+            if (x1 - x0) < 3 and (y1 - y0) < 3:
+                continue
+            yield poly
+
     def _net_pin_radius_px(self) -> float:
         return max(3.0, 2.0 * (self.zoom ** 0.25))
 
@@ -1439,6 +1476,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         self._selected_pin = None
         self._selected_net = None
         self._net_pin_cache = None
+        self._net_comp_cache = None
         self._show_traces = False
         self._area_cache = {}
         self._sorted_components = []
@@ -1638,6 +1676,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             if self._all_pins_visible(w, h):
                 self._draw_all_pins(w, h)
 
+            self._draw_net_comps(w, h)
             self._draw_net_pins(w, h)
 
             if self._selected_refdes:
@@ -2191,6 +2230,15 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     )
 
 
+    def _draw_net_comps(self, w: int, h: int) -> None:
+        """Light up every component that has a pin on the selected net:
+        translucent-looking yellow body (stipple) + bright outline."""
+        for poly in self._net_visible_polys(w, h):
+            flat = [v for pt in poly for v in pt]
+            self.create_polygon(*flat, fill=THEME_HIGHLIGHT, outline="#ffffff",
+                                width=2, stipple="gray50")
+
+
     def _draw_net_pins(self, w: int, h: int) -> None:
         """Light up every pin of the selected net (yellow dot, white
         ring), regardless of count."""
@@ -2544,6 +2592,7 @@ if _GL_AVAILABLE:
             self._selected_pin = None
             self._selected_net = None
             self._net_pin_cache = None
+            self._net_comp_cache = None
             self._show_traces = False
             self._area_cache = {}
             self._sorted_components = []
@@ -2974,6 +3023,7 @@ if _GL_AVAILABLE:
             if self._all_pins_visible(w, h):
                 self._draw_all_pins_gl(canvas, w, h)
 
+            self._draw_net_comps_gl(canvas, w, h)
             self._draw_net_pins_gl(canvas, w, h)
 
             if self._selected_refdes:
@@ -3468,6 +3518,34 @@ if _GL_AVAILABLE:
             canvas.drawTextBlob(
                 blob, cx - width / 2, baseline, paint,
             )
+
+
+        def _draw_net_comps_gl(self, canvas, w: int, h: int) -> None:
+            """Every component on the selected net, as ONE Skia path
+            filled translucent yellow then outlined (two draw calls)."""
+            if self._view_layer not in ("TOP", "BOTTOM"):
+                return
+            path = _skia.Path()
+            any_poly = False
+            for poly in self._net_visible_polys(w, h):
+                path.moveTo(*poly[0])
+                for px, py in poly[1:]:
+                    path.lineTo(px, py)
+                path.close()
+                any_poly = True
+            if not any_poly:
+                return
+            fill = _skia.Paint()
+            fill.setAntiAlias(True)
+            fill.setStyle(_skia.Paint.Style.kFill_Style)
+            fill.setColor(self._hex_to_skia(THEME_HIGHLIGHT, 110))
+            canvas.drawPath(path, fill)
+            line = _skia.Paint()
+            line.setAntiAlias(True)
+            line.setStyle(_skia.Paint.Style.kStroke_Style)
+            line.setStrokeWidth(2.0)
+            line.setColor(self._hex_to_skia("#ffffff"))
+            canvas.drawPath(path, line)
 
 
         def _draw_net_pins_gl(self, canvas, w: int, h: int) -> None:
