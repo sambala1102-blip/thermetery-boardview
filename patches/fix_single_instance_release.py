@@ -81,8 +81,10 @@ if not match:
     # Include a useful diagnostic rather than silently building with old code.
     signatures = re.findall(r"(?m)^    def \w+\([^\n]*", source)
     raise SystemExit("Cannot locate class-level close(self) method. Methods found: " + repr(signatures))
-source = source.replace(old_serve, new_serve, 1)
 source = source[:match.start()] + new_close + "\n" + source[match.end():]
+if old_serve not in source:
+    raise SystemExit("Cannot find _serve block; source version differs.")
+source = source.replace(old_serve, new_serve, 1)
 compile(source, str(target), "exec")
 target.write_text(source, encoding="utf-8", newline="\n")
 print("PATCH_OK: single_instance.py close now wakes and joins the server thread")
