@@ -51,14 +51,16 @@ new_close = '''    def close(self) -> None:
             except (OSError, EOFError, AuthenticationError):
                 pass
 
+        if thread is not None and thread is not threading.current_thread():
+            # Give the accept loop time to consume the stop token and exit
+            # before releasing the OS endpoint for the next process.
+            thread.join(timeout=6.0)
+
         if listener is not None:
             try:
                 listener.close()
             except Exception:
                 pass
-
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=6.0)
 '''
 if "_STOP = b" not in source:
     anchor = "_ACK = b\"ok\"\n"
