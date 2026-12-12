@@ -51,7 +51,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version = $env:INPUT_VERSION.Trim()
+          $version = if ([string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { "1.1.0" } else { $env:INPUT_VERSION.Trim() }
           if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
             throw "Invalid version: $version"
           }
