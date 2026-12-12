@@ -161,12 +161,16 @@ viewer = layout_pattern.sub(new_layout, viewer)
 # 5) Reduce the default density of the two information lists.
 panels = panels.replace('super().__init__(parent, padding=6)',
                         'super().__init__(parent, padding=3)')
-panels = replace_once(
+panels, pin_height_count = re.subn(
+    r'(columns=\\("net",\\), show="tree headings", height=)\\d+',
+    r'\\g<1>8',
     panels,
-    'self, columns=("net",), show="tree headings", height=10,\n',
-    'self, columns=("net",), show="tree headings", height=8,\n',
-    "component pin list height",
 )
+if pin_height_count != 1:
+    raise SystemExit(
+        "Could not uniquely locate Component pin Treeview height "
+        f"(found {pin_height_count})."
+    )
 panels = replace_once(
     panels,
     'self.pins_tree.column("net", width=240, stretch=True)\n',
