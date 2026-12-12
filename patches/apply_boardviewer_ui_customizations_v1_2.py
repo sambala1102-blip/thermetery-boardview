@@ -347,6 +347,10 @@ for marker in required:
         raise SystemExit(f"Required V1.2 implementation missing: {marker}")
 
 for source, path in ((canvas, canvas_path), (viewer, viewer_path), (panels, panels_path)):
+    if path == canvas_path:
+        for line_no, line in enumerate(source.splitlines(), 1):
+            if 2375 <= line_no <= 2410:
+                print(f"V12_DEBUG {line_no}: {line}")
     compile(source, str(path), "exec")
     path.write_text(source, encoding="utf-8", newline="\n")
 
