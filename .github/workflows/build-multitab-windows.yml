@@ -1,6 +1,9 @@
 name: Build Multi-Tab Windows package
 
 on:
+  push:
+    branches:
+      - boardviewer-ui-custom-v1.1
   workflow_dispatch:
     inputs:
       version:
