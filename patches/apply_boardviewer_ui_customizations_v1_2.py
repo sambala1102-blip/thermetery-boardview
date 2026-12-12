@@ -13,6 +13,16 @@ canvas = canvas_path.read_text(encoding="utf-8")
 viewer = viewer_path.read_text(encoding="utf-8")
 panels = panels_path.read_text(encoding="utf-8")
 
+# Both CPU and GL canvases start with an empty selected-net overlay.
+canvas = canvas.replace(
+    '        self._selected_net: Optional[str] = None\n',
+    '        self._selected_net: Optional[str] = None\n'
+    '        self._net_nodes = ()\n'
+    '        self._net_highlight = set()\n',
+)
+if canvas.count('        self._net_nodes = ()\n') != 2:
+    raise SystemExit("Could not initialize selected-net state in both render tiers")
+
 
 def replace_once(source: str, old: str, new: str, label: str) -> str:
     count = source.count(old)
