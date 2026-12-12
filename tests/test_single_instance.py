@@ -201,6 +201,19 @@ class ElectionTests(_Base):
         threading.Event().wait(0.2)
         self.assertIsNone(primary.poll())
 
+    def test_unresponsive_primary_does_not_hang_a_launch_forever(self):
+        inst = self.make()
+        started = threading.Event()
+
+        def stuck(paths):
+            started.set()
+            threading.Event().wait(5)       # a handshake that never ends
+            return True
+
+        inst._forward = stuck
+        self.assertFalse(inst._forward_with_timeout(["a.tvw"], timeout=0.2))
+        self.assertTrue(started.is_set())
+
     def test_close_is_idempotent(self):
         inst = self.make()
         inst.claim([])

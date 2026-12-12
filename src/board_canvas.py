@@ -1512,6 +1512,8 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
 
 
     def _redraw(self) -> None:
+        if self._tab_closed or not self._tab_active:
+            return          # hidden / closed tab; repainted when re-shown
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
         if w < 30 or h < 30:

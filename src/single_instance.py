@@ -139,7 +139,7 @@ class SingleInstance:
                     target=self._serve, name="single-instance", daemon=True)
                 self._thread.start()
                 return True
-            if self._forward(paths):
+            if self._forward_with_timeout(paths):
                 return False
             time.sleep(delay)
         return True        # nothing worked: behave like a normal launch
@@ -148,6 +148,22 @@ class SingleInstance:
     def active(self) -> bool:
         """True when this process is listening for other launches."""
         return self._listener is not None and not self._closed.is_set()
+
+    def _forward_with_timeout(self, paths: List[str],
+                              timeout: float = 8.0) -> bool:
+        """`_forward` with an upper bound. The connection handshake has no
+        timeout of its own, so a pipe owner that is alive but not serving
+        it would otherwise hang this launch forever with no window."""
+        result: List[bool] = []
+
+        def run() -> None:
+            result.append(self._forward(paths))
+
+        worker = threading.Thread(target=run, name="single-instance-send",
+                                  daemon=True)
+        worker.start()
+        worker.join(timeout)
+        return bool(result and result[0])
 
     def _forward(self, paths: List[str]) -> bool:
         allow_foreground_window()

@@ -678,6 +678,14 @@ class ViewerApp(tk.Tk):
                            ("<Control-Shift-Tab>", -1),
                            ("<Control-Prior>", -1)):
             self.bind(key, lambda e, d=delta: self._cycle_tab(d))
+            # ttk.Notebook (the Component / Net switcher) has its own
+            # handlers for these keys and would swallow them once the user
+            # clicked one of its tabs; route them to the tab strip too.
+            self.bind_class("TNotebook", key,
+                            lambda e, d=delta: self._cycle_tab(d))
+        # Hidden tabs stay mapped (only covered), so keyboard traversal
+        # could move focus into one of their widgets; pull it back.
+        self.bind_all("<FocusIn>", self._on_focus_in, add="+")
         self.protocol("WM_DELETE_WINDOW", self._on_close_window)
 
         self._dnd_ready = self._enable_drag_and_drop()
@@ -718,7 +726,15 @@ class ViewerApp(tk.Tk):
                       board_path: Optional[Path]) -> "BoardTab":
         """Create a tab for an already-parsed board, put it right of the
         current tab and show it."""
-        tab = BoardTab(self.tab_host, self, board, board_path)
+        try:
+            tab = BoardTab(self.tab_host, self, board, board_path)
+        except Exception:
+            # A half-built tab would stay as an invisible child; remove it.
+            known = set(self.tab_bar.keys())
+            for child in self.tab_host.winfo_children():
+                if child not in known:
+                    child.destroy()
+            raise
         tab.grid(row=0, column=0, sticky="nsew")
         self.tab_bar.add_tab(tab, tab.display_name)
         self.select_tab(tab)
@@ -749,6 +765,29 @@ class ViewerApp(tk.Tk):
         tab._push_menu_state()
         # Focus may still sit in a widget of the tab just hidden (e.g. its
         # search box); that would also make `_is_typing` swallow shortcuts.
+        try:
+            tab.canvas.focus_set()
+        except tk.TclError:
+            pass
+
+    def _on_focus_in(self, event: tk.Event) -> None:
+        """Keep keyboard focus out of tabs that are not shown."""
+        current = self.current_tab
+        if current is None:
+            return
+        path = str(event.widget)
+        for other in self.tab_bar.keys():
+            if other is current:
+                continue
+            prefix = str(other)
+            if path == prefix or path.startswith(prefix + "."):
+                self.after_idle(self._refocus_current)
+                return
+
+    def _refocus_current(self) -> None:
+        tab = self.current_tab
+        if tab is None:
+            return
         try:
             tab.canvas.focus_set()
         except tk.TclError:
@@ -835,7 +874,11 @@ class ViewerApp(tk.Tk):
         try:
             self._bring_to_front()
             for raw in paths:
-                self.open_board_path(Path(raw))
+                try:
+                    self.open_board_path(Path(raw))
+                except Exception:
+                    # One bad file must not drop the rest of the batch.
+                    traceback.print_exc()
         finally:
             self._opening = False
 
@@ -1086,7 +1129,13 @@ class ViewerApp(tk.Tk):
             if better is not None:
                 board = better
         _remember_board_opened(path)
-        tab = self.add_board_tab(board, path)
+        try:
+            tab = self.add_board_tab(board, path)
+        except Exception as exc:
+            traceback.print_exc()
+            messagebox.showerror("Could not open boardview",
+                                 f"{path}\n\n{exc}")
+            return None
         surface_model_warnings(board, parent=self)
         self._rebuild_recent_menu()
         return tab
@@ -1692,6 +1741,13 @@ def _load_startup_board(path: Path, key=None, *, smoke_test=False):
     return board
 
 
+def _pending_forwarded(instance) -> List[Path]:
+    """Files other launches forwarded to this (still starting) viewer."""
+    if instance is None:
+        return []
+    return [Path(p) for p in (instance.poll() or [])]
+
+
 def main() -> None:
     # Print a one-time perf warning if any of the native DLLs are missing.
     # Cheap (a couple of LoadLibrary attempts) and visible *before* the
@@ -1734,11 +1790,18 @@ def main() -> None:
         # the recent list is empty). Destroys its own tk root first.
         picked = _pick_startup_board()
         if picked is None:
-            if instance is not None:
-                instance.close()
-            return
-        _remember_dir(picked)
-        board_paths = [picked]
+            # The launcher was cancelled; files other launches forwarded
+            # meanwhile were already acknowledged, so open those instead
+            # of dropping them.
+            pending = _pending_forwarded(instance)
+            if not pending:
+                if instance is not None:
+                    instance.close()
+                return
+            board_paths = pending
+        else:
+            _remember_dir(picked)
+            board_paths = [picked]
     board_path = board_paths[0]
 
     try:
@@ -1752,9 +1815,15 @@ def main() -> None:
         sys.exit(2)
 
     if board is None:  # The user cancelled the key dialog.
-        if instance is not None:
-            instance.close()
-        return
+        pending = _pending_forwarded(instance)
+        if pending:
+            board_paths = pending
+            board_path = board_paths[0]
+            board = _load_startup_board(board_path, key=args.key)
+        if board is None:
+            if instance is not None:
+                instance.close()
+            return
     app = ViewerApp(board, board_path=board_path)
     if args.smoke_test:
         app.update_idletasks()

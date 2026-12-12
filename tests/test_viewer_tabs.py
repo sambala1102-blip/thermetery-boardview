@@ -16,7 +16,11 @@ from src.viewer import ViewerApp, _path_key
 
 
 class _Tab:
+    _counter = 0
+
     def __init__(self, name, mode_log=None):
+        _Tab._counter += 1
+        self.tk_path = f".!boardtab{_Tab._counter}"
         self.name = name
         self.board_path = Path(name)
         self.path_key = _path_key(self.board_path)
@@ -26,6 +30,9 @@ class _Tab:
         self.log = mode_log if mode_log is not None else []
         self.canvas = SimpleNamespace(focus_set=lambda: self.log.append(
             ("focus", name)))
+
+    def __str__(self):
+        return self.tk_path
 
     def set_active(self, flag):
         self.active = flag
@@ -79,6 +86,8 @@ class _App:
     _open_forwarded = ViewerApp._open_forwarded
     _on_board_drop = ViewerApp._on_board_drop
     _on_tab_bar_select = ViewerApp._on_tab_bar_select
+    _on_focus_in = ViewerApp._on_focus_in
+    _refocus_current = ViewerApp._refocus_current
     _title_for = staticmethod(ViewerApp._title_for)
     BOARD_EXTS = ViewerApp.BOARD_EXTS
 
@@ -110,6 +119,9 @@ class _App:
 
     def after_cancel(self, job):
         self.cancelled = job
+
+    def after_idle(self, fn):
+        self.idle = getattr(self, "idle", []) + [fn]
 
     def _rebuild_recent_menu(self):
         self.recent_rebuilds += 1
@@ -203,6 +215,27 @@ class SelectTabTests(unittest.TestCase):
         app._cycle_tab(-1)
         app._cycle_tab(-1)
         self.assertIs(app.current_tab, c)
+
+
+class FocusGuardTests(unittest.TestCase):
+    def test_focus_entering_a_hidden_tab_is_pulled_back(self):
+        app = _App()
+        a, b = app.seed("a", "b")
+        app.select_tab(b)
+        hidden_entry = SimpleNamespace(widget=f"{a.tk_path}.!frame.!entry")
+        app._on_focus_in(hidden_entry)
+        self.assertEqual(len(app.idle), 1)
+        app.idle[0]()
+        self.assertIn(("focus", "b"), b.log)
+
+    def test_focus_in_the_shown_tab_or_the_window_chrome_is_left_alone(self):
+        app = _App()
+        a, b = app.seed("a", "b")
+        app.select_tab(b)
+        app._on_focus_in(SimpleNamespace(widget=f"{b.tk_path}.!entry"))
+        app._on_focus_in(SimpleNamespace(widget=".!tabbar"))
+        app._on_focus_in(SimpleNamespace(widget=a.tk_path + "x"))  # lookalike
+        self.assertFalse(getattr(app, "idle", []))
 
 
 class CloseTabTests(unittest.TestCase):
@@ -366,6 +399,28 @@ class ForwardedFilesTests(unittest.TestCase):
         self.assertEqual(app.opened, [])
         self.assertEqual(app.fronted, 1)
 
+    def test_one_failing_file_does_not_drop_the_rest_of_the_batch(self):
+        app = self._app_with([["bad.tvw", "good.tvw"]])
+
+        def open_path(p, key=None):
+            if p.name == "bad.tvw":
+                raise RuntimeError("canvas failed")
+            app.opened.append(p)
+
+        app.open_board_path = open_path
+        with mock.patch.object(viewer.traceback, "print_exc"):
+            app._poll_single_instance()
+        self.assertEqual(app.opened, [Path("good.tvw")])
+        self.assertFalse(app._opening)
+
+    def test_pending_files_are_recovered_when_startup_is_cancelled(self):
+        inst = SimpleNamespace(poll=lambda: ["a.tvw", "b.fz"])
+        self.assertEqual(viewer._pending_forwarded(inst),
+                         [Path("a.tvw"), Path("b.fz")])
+        self.assertEqual(viewer._pending_forwarded(None), [])
+        self.assertEqual(
+            viewer._pending_forwarded(SimpleNamespace(poll=lambda: None)), [])
+
     def test_nothing_pending_does_nothing_but_keeps_polling(self):
         app = self._app_with([])
         app._poll_single_instance()
@@ -389,8 +444,8 @@ class ForwardedFilesTests(unittest.TestCase):
             raise RuntimeError("x")
 
         app.open_board_path = boom
-        with self.assertRaises(RuntimeError):
-            app._poll_single_instance()
+        with mock.patch.object(viewer.traceback, "print_exc"):
+            app._poll_single_instance()            # error is contained
         self.assertFalse(app._opening)
         self.assertEqual(len(app.after_calls), 1)       # still polling
 
