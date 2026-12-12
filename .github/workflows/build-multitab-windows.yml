@@ -133,7 +133,7 @@ jobs:
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ThermeteryBoardviewer-MultiTab-${V1.2-windows-x64
+          name: ThermeteryBoardviewer-MultiTab-V1.2-windows-x64
           path: |
             release/*.exe
             release/*.zip
