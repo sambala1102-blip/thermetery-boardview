@@ -92,6 +92,10 @@ canvas = canvas.replace(
     '        self._selected_net = None\n        self._show_traces = False\n',
     '        self._selected_net = None\n        self._net_nodes = ()\n        self._net_highlight = set()\n        self._show_traces = False\n',
 )
+canvas = canvas.replace(
+    '            self._selected_net = None\n            self._show_traces = False\n',
+    '            self._selected_net = None\n            self._net_nodes = ()\n            self._net_highlight = set()\n            self._show_traces = False\n',
+)
 # There are two set_board implementations; both must be reset.
 if canvas.count('        self._net_nodes = ()\n') != 2:
     raise SystemExit("Expected to reset net selection in both render tiers")
