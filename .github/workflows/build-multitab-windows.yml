@@ -75,6 +75,17 @@ jobs:
             throw "Single-instance shutdown patch failed with exit code $LASTEXITCODE"
           }
 
+          # Apply the requested dark UI, compact right-side panels, zoom-scaled
+          # labels, and complete selected-net component highlighting.
+          $uiPatch = Join-Path $env:GITHUB_WORKSPACE "patches/apply_boardviewer_ui_customizations.py"
+          if (-not (Test-Path -LiteralPath $uiPatch -PathType Leaf)) {
+            throw "The UI customization patch is missing: $uiPatch"
+          }
+          python $uiPatch $root
+          if ($LASTEXITCODE -ne 0) {
+            throw "Boardviewer UI customization patch failed with exit code $LASTEXITCODE"
+          }
+
           "SOURCE_ROOT=$root" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
