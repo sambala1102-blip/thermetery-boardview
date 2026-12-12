@@ -115,8 +115,8 @@ canvas = replace_once(
 
 # 4) Put the board canvas first and the information notebook on the right.
 layout_pattern = re.compile(
-    r'(?ms)^        paned = ttk\\.Panedwindow\\(self, orient="horizontal"\\)\\n'
-    r'.*?^        self\\.canvas\\.set_traces_change_callback\\(self\\._on_traces_change\\)\\n'
+    r'(?ms)^        paned = ttk[.]Panedwindow[(]self, orient="horizontal"[)]\n'
+    r'.*?^        self[.]canvas[.]set_traces_change_callback[(]self[.]_on_traces_change[)]\n'
 )
 layout_matches = list(layout_pattern.finditer(viewer))
 if len(layout_matches) != 1:
