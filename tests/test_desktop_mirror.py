@@ -1,7 +1,7 @@
 """Desktop view mirroring: the canvas API and the viewer's Mirror widgets.
 
 CanvasCommon is driven through a tk-free stub (only the orientation state
-and `bounds` are needed), and the viewer's handlers are called on a small
+and `bounds` are needed), and the tab's handlers are called on a small
 fake `self`, so none of this needs a display and it runs on every CI
 runner. The real-widget behaviour (toolbar button, View menu check, X key)
 is covered by the manual probe documented in the PR.
@@ -9,9 +9,10 @@ is covered by the manual probe documented in the PR.
 
 import itertools
 import unittest
+from types import SimpleNamespace
 
 from src.board_canvas import CanvasCommon
-from src.viewer import ViewerApp
+from src.viewer import BoardTab
 
 LAYERS = ("TOP", "BOTTOM", "INNER_1")
 
@@ -26,6 +27,7 @@ class _MirrorCanvas(CanvasCommon):
         self._rotation_quadrant = 0
         self.bounds = (0.0, 0.0, 100.0, 50.0)
         self.reorients = 0
+        self._show_all_pins = False
 
     def _reorient(self, mutate):
         self.reorients += 1
@@ -120,17 +122,22 @@ class _Var:
         self.value = v
 
 
-class _FakeApp:
-    """Just enough of ViewerApp for the Mirror handlers."""
+class _FakeTab:
+    """Just enough of BoardTab for the Mirror handlers. Like the real tab
+    it reaches the shared View-menu check items through `self.app`, and
+    only writes them while it is the current tab."""
 
-    _toggle_mirror = ViewerApp._toggle_mirror
-    _sync_mirror_widgets = ViewerApp._sync_mirror_widgets
-    _sync_layer_widgets = ViewerApp._sync_layer_widgets
+    _toggle_mirror = BoardTab._toggle_mirror
+    _sync_mirror_widgets = BoardTab._sync_mirror_widgets
+    _sync_layer_widgets = BoardTab._sync_layer_widgets
+    _push_menu_state = BoardTab._push_menu_state
 
-    def __init__(self, canvas):
+    def __init__(self, canvas, *, current=True):
         self.canvas = canvas
         self.mirror_btn = _Btn()
-        self._mirror_var = _Var()
+        self.app = SimpleNamespace(
+            _mirror_var=_Var(), _pads_var=_Var(),
+            current_tab=self if current else None)
         self.status_updates = 0
 
     def _update_status(self):
@@ -139,20 +146,20 @@ class _FakeApp:
 
 class ViewerMirrorWidgetTests(unittest.TestCase):
     def test_toggle_updates_button_menu_check_and_status(self):
-        app = _FakeApp(_MirrorCanvas("TOP"))
+        app = _FakeTab(_MirrorCanvas("TOP"))
         app._sync_mirror_widgets()
         self.assertEqual(app.mirror_btn.text, "Mirror: OFF")
-        self.assertIs(app._mirror_var.value, False)
+        self.assertIs(app.app._mirror_var.value, False)
         app._toggle_mirror()
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")
-        self.assertIs(app._mirror_var.value, True)
+        self.assertIs(app.app._mirror_var.value, True)
         self.assertEqual(app.status_updates, 1)
         app._toggle_mirror()
         self.assertEqual(app.mirror_btn.text, "Mirror: OFF")
-        self.assertIs(app._mirror_var.value, False)
+        self.assertIs(app.app._mirror_var.value, False)
 
     def test_button_reads_on_for_bottom_and_off_after_the_user_flips_it(self):
-        app = _FakeApp(_MirrorCanvas("BOTTOM"))
+        app = _FakeTab(_MirrorCanvas("BOTTOM"))
         app._sync_mirror_widgets()
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")    # automatic flip
         app._toggle_mirror()
@@ -160,7 +167,7 @@ class ViewerMirrorWidgetTests(unittest.TestCase):
         self.assertTrue(app.canvas.mirror_x)
 
     def test_layer_change_refreshes_the_mirror_widgets(self):
-        app = _FakeApp(_MirrorCanvas("TOP"))
+        app = _FakeTab(_MirrorCanvas("TOP"))
         app._toggle_mirror()                       # user mirror on, TOP
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")
         app.canvas._view_layer = "BOTTOM"          # as set_view_layer does
@@ -171,10 +178,18 @@ class ViewerMirrorWidgetTests(unittest.TestCase):
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")
 
     def test_sync_before_the_toolbar_exists_is_harmless(self):
-        app = _FakeApp(_MirrorCanvas("TOP"))
+        app = _FakeTab(_MirrorCanvas("TOP"))
         del app.mirror_btn
-        del app._mirror_var
         app._sync_mirror_widgets()                 # must not raise
+
+    def test_a_background_tab_never_writes_the_shared_menu_checks(self):
+        # Tabs are independent: mirroring one must not flip the View-menu
+        # check that belongs to the tab the user is looking at.
+        app = _FakeTab(_MirrorCanvas("TOP"), current=False)
+        app._toggle_mirror()
+        self.assertEqual(app.mirror_btn.text, "Mirror: ON")   # own button
+        self.assertIsNone(app.app._mirror_var.value)          # menu untouched
+        self.assertIsNone(app.app._pads_var.value)
 
 
 if __name__ == "__main__":

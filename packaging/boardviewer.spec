@@ -25,6 +25,8 @@ hidden_imports = [
     "src.runtime_paths",
     "src.tvw_compal",
     "src.tvw_topology",
+    "src.tab_bar",
+    "src.single_instance",
     "src.parsers.tvw_native",
     "src.parsers.xzz_native",
     "pyopengltk.win32",

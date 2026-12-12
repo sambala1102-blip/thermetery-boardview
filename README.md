@@ -31,6 +31,25 @@ macro layout, coordinate system, master-footprint pin-position decoder,
 the 38-byte pad records that carry the pin↔net mapping, and (from the
 Compal/Lenovo work) the chip-class enum and connector pin transform.
 
+### Tabs and opening files
+
+Every board opens in its own tab (PDF-reader style). Each tab is fully
+independent: its own zoom, position, layer, selection, Component / Net
+panels and search boxes.
+
+- **Open** — Ctrl+O, File → Open recent, drag-and-drop (several files at
+  once give several tabs) or the command line (`python -m src.viewer a.tvw b.fz`).
+  Opening a file that is already open just switches to its tab.
+- **Switch / close** — click a tab, Ctrl+Tab / Ctrl+Shift+Tab (or
+  Ctrl+PageDown / Ctrl+PageUp), × or middle-click or Ctrl+W to close.
+  Closing the last tab quits.
+- **One window (Windows)** — double-clicking a board in Explorer while the
+  viewer is running opens it as a new tab in that window instead of
+  starting a second one. Set `BOARDVIEW_SINGLE_INSTANCE=0` to turn this off.
+- **Troubleshooting** — if tab switching ever shows a black or stale board
+  on some graphics driver, set `BOARDVIEW_TAB_SWITCH=forget` to switch tabs
+  by hiding instead of raising them.
+
 ### Encrypted formats — supplying a key
 
 ASUS `.fz` (RC6) and XZZPCB `.pcb` (DES) files are encrypted and need a key,

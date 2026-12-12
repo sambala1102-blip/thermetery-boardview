@@ -302,6 +302,32 @@ class CanvasCommon:
         return f"{mm * 1000:.1f} um  ({mil:.2f} mil)"
 
 
+    # Tab support. A hidden tab keeps its canvas alive (so its zoom, pan,
+    # selection and GL context survive) but must not redraw; `set_active`
+    # switches painting on and off. `release_resources` is the final call
+    # before the widget is destroyed. Class-level defaults so both render
+    # tiers get them without touching their __init__.
+    _tab_active = True
+    _tab_closed = False
+
+    def set_active(self, active: bool) -> None:
+        """Show/hide painting. Going inactive stops queued redraws from
+        painting; going active repaints once (the board may have changed
+        size while hidden)."""
+        active = bool(active)
+        was = self._tab_active
+        self._tab_active = active
+        if active and not was and not self._tab_closed:
+            self._schedule_redraw()
+
+
+    def release_resources(self) -> None:
+        """Free renderer resources ahead of `destroy()`. The CPU tier has
+        nothing beyond the widget itself; the GL tier overrides this."""
+        self._tab_active = False
+        self._tab_closed = True
+
+
     @property
     def view_layer(self) -> str:
         return self._view_layer
@@ -2173,6 +2199,8 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
 
     def _do_coalesced_redraw(self) -> None:
         self._redraw_pending = False
+        if self._tab_closed or not self._tab_active:
+            return          # hidden tab / closed tab: repaint on re-show
         self._redraw()
 
 
@@ -2661,6 +2689,8 @@ if _GL_AVAILABLE:
             """Called by OpenGLFrame on first map and on every resize.
             Idempotent: only builds the GrDirectContext once. Resize
             handling is in `_ensure_surface`."""
+            if self._tab_closed:
+                return      # resources were released; never rebuild them
             w = max(self.winfo_width(), 1)
             h = max(self.winfo_height(), 1)
             _GL.glViewport(0, 0, w, h)
@@ -2689,6 +2719,46 @@ if _GL_AVAILABLE:
                 self._font_status = _skia.Font(self._typeface, 11.0)
                 self._font_status.setEdging(_skia.Font.Edging.kAntiAlias)
                 self._gl_ready = True
+
+
+        def release_resources(self) -> None:
+            """Free the Skia surface and GrDirectContext of this canvas
+            before the widget is destroyed (tab close). The GL context is
+            made current first so Skia can release its GPU objects
+            cleanly; every step is best effort so a failure here can never
+            block closing the tab. After this the canvas ignores redraws
+            and `initgl` no longer rebuilds anything."""
+            self._tab_active = False
+            self._tab_closed = True
+            grctx = self._grctx
+            try:
+                if grctx is not None:
+                    self.tkMakeCurrent()
+            except Exception:
+                pass
+            # Drop everything that refers to the context before abandoning
+            # it: the surface wraps the context's backend target, and the
+            # fonts / typeface are Skia objects too.
+            self._skia_surface = None
+            self._skia_backend_target = None
+            self._font_label = None
+            self._font_pin = None
+            self._font_status = None
+            self._typeface = None
+            self._comp_arrays = None
+            self._pin_index = None
+            self._geometry_net_cache = (None, ([], []))
+            self._grctx = None
+            self._gl_ready = False
+            if grctx is not None:
+                try:
+                    release = (getattr(grctx, "releaseResourcesAndAbandonContext",
+                                       None)
+                               or getattr(grctx, "abandonContext", None))
+                    if release is not None:
+                        release()
+                except Exception:
+                    traceback.print_exc()
 
 
         def _ensure_surface(self, w: int, h: int) -> None:
@@ -2730,6 +2800,8 @@ if _GL_AVAILABLE:
         def _schedule_redraw(self) -> None:
             """Coalesce multiple state-change calls in the same Tk
             event into a single GL frame."""
+            if self._tab_closed:
+                return
             if self._redraw_scheduled or not self._gl_ready:
                 # If GL isn't up yet, the first <Map> / <Configure>
                 # will trigger initgl + tkExpose anyway.
@@ -2744,6 +2816,8 @@ if _GL_AVAILABLE:
 
         def _do_redraw(self) -> None:
             self._redraw_scheduled = False
+            if self._tab_closed or not self._tab_active:
+                return      # hidden tab / closed tab: repaint on re-show
             if not self.winfo_ismapped():
                 return
             try:

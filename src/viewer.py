@@ -23,6 +23,9 @@ Usage:
 """
 
 import argparse
+import gc
+import os
+import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -30,12 +33,13 @@ import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import app_info, key_store
+from . import app_info, key_store, single_instance
 from .parsers.boardview import BoardModel, parse as parse_board, FZKeyError
 from .app_common import (ConfigStore, check_native_dlls,
                          surface_model_warnings)
 from .board_canvas import available_layers_for, make_board_canvas
 from .runtime_paths import config_path, key_path
+from .tab_bar import TabBar
 from .ui_panels import AutocompleteEntry, ComponentInfoPanel, NetInfoPanel
 
 
@@ -129,131 +133,78 @@ _BOARD_FILETYPES = [
     ("All files", "*.*"),
 ]
 
+# ----- Per-board tab ------------------------------------------------------
 
-# ----- Main app -----------------------------------------------------------
+def _path_key(path: Path) -> str:
+    """Identity of a board file for "is it already open?" checks."""
+    return os.path.normcase(os.path.abspath(str(path)))
 
-class ViewerApp(tk.Tk):
-    def __init__(self, board: BoardModel, board_path: Optional[Path] = None):
-        super().__init__()
+
+class BoardTab(ttk.Frame):
+    """One open board: toolbar (search, layer, toggles), Component / Net
+    panels, the canvas and a status bar. Every tab owns its own widgets
+    and canvas, so zoom, pan, layer, selection and the two search boxes
+    are fully independent between tabs. Window-level things (menu, tab
+    strip, key bindings, file opening) live in `ViewerApp`."""
+
+    def __init__(self, master: tk.Misc, app: "ViewerApp", board: BoardModel,
+                 board_path: Optional[Path] = None):
+        super().__init__(master)
+        self.app = app
         self.board = board
         self.board_path = board_path
-        self.title(self._title_for(board_path))
-        self.geometry("1500x900")
 
         self._pin_to_net: Dict[Tuple[str, str], str] = {}
         self._build_pin_to_net()
 
         self._build_ui()
-        self._fit_window_to_toolbar()
-
-        self.bind("<Home>", lambda e: self._safe(self.canvas.reset_view))
-        self.bind("l", lambda e: self._safe(self._toggle_layer))
-        self.bind("L", lambda e: self._safe(self._toggle_layer))
-        self.bind("t", lambda e: self._safe(self._toggle_traces))
-        self.bind("T", lambda e: self._safe(self._toggle_traces))
-        self.bind("m", lambda e: self._safe(self._toggle_measure))
-        self.bind("M", lambda e: self._safe(self._toggle_measure))
-        self.bind("p", lambda e: self._safe(self._toggle_show_all_pins))
-        self.bind("P", lambda e: self._safe(self._toggle_show_all_pins))
-        self.bind("x", lambda e: self._safe(self._toggle_mirror))
-        self.bind("X", lambda e: self._safe(self._toggle_mirror))
-        self.bind("<Escape>", lambda e: self._safe(self._on_escape))
-        self.bind("<Control-o>", lambda e: self._menu_open_board())
-        self.bind("<Control-O>", lambda e: self._menu_open_board())
-        self.bind("<Control-q>", lambda e: self.quit())
-        self.bind("<Control-Q>", lambda e: self.quit())
 
         self.canvas.set_select_callback(self._on_canvas_select)
         self.canvas.set_layer_change_callback(self._on_canvas_layer_change)
         self.canvas.set_pin_select_callback(self._on_canvas_pin_select)
         self.canvas.set_measure_change_callback(self._on_measure_change)
 
-        if board_path:
-            _add_recent(board_path)
-        self._rebuild_recent_menu()
         self._count_board_layers()
         # Restore the persisted "Always show pads" toggle (default off).
         # After _count_board_layers: it refreshes the status bar.
         self._set_show_all_pins(_load_show_all_pins(), persist=False)
         self._update_status()
 
-        # Drag-drop wiring goes last so all targets exist. Failure to
-        # set up DnD (e.g. tkinterdnd2 not installed) is non-fatal —
-        # the user keeps the menu workflow.
-        self._setup_drag_and_drop()
+        # Drag-drop wiring goes last so the canvas exists. Failure to set
+        # up DnD is non-fatal (see ViewerApp._enable_drag_and_drop).
+        self.app.register_drop_target(self.canvas)
 
-    # Boardview extensions accepted by `parse_board()`. Single source of
-    # truth shared between the menu picker and the drop handler.
-    BOARD_EXTS = (".cad", ".brd", ".brd2", ".bv", ".tvw", ".fz", ".pcb", ".asc")
+    # ----- identity / lifecycle ---------------------------------------------
 
-    def _setup_drag_and_drop(self) -> None:
-        """Activate tkinterdnd2 on the existing Tk root and register a
-        drop target on the board canvas.
+    @property
+    def display_name(self) -> str:
+        return self.board_path.name if self.board_path else "Untitled"
 
-        Optional dependency: a colleague who hasn't run
-        `pip install tkinterdnd2` still gets a working viewer, just
-        without the drop affordance. The hint goes to stderr (visible
-        on CLI launches) so it doesn't spam a popup."""
+    @property
+    def path_key(self) -> Optional[str]:
+        return _path_key(self.board_path) if self.board_path else None
+
+    def set_active(self, active: bool) -> None:
+        """Hidden tabs stop painting; the shown tab repaints."""
+        self.canvas.set_active(active)
+
+    def shutdown(self) -> None:
+        """Release GPU resources, then destroy the tab's widgets. Called
+        when the tab is closed."""
         try:
-            from tkinterdnd2 import TkinterDnD, DND_FILES
-        except ImportError:
-            import sys
-            print(
-                "[viewer] tkinterdnd2 not installed -- drag/drop disabled. "
-                "Install with: pip install tkinterdnd2",
-                file=sys.stderr,
-            )
-            return
-        try:
-            # Activates the tkdnd Tcl extension on the existing Tk
-            # interpreter. Pass the WIDGET (self), not self.tk — the
-            # _require helper indexes off widget.tk internally.
-            TkinterDnD._require(self)
-        except Exception as exc:
-            import sys
-            print(
-                f"[viewer] tkdnd activation failed -- drag/drop disabled "
-                f"({exc.__class__.__name__}: {exc})",
-                file=sys.stderr,
-            )
-            return
-        self.canvas.drop_target_register(DND_FILES)
-        self.canvas.dnd_bind("<<Drop>>", self._on_board_drop)
-
-    def _parse_drop_data(self, data: str) -> List[Path]:
-        """Convert raw `event.data` (a Tcl-list-encoded string of paths)
-        into Path objects. tkdnd brace-quotes paths with spaces; using
-        tk.splitlist handles that correctly where naive `.split()`
-        would corrupt them."""
-        try:
-            raw = self.tk.splitlist(data)
+            self.canvas.release_resources()
         except Exception:
-            raw = data.split()
-        return [Path(p) for p in raw]
+            traceback.print_exc()
+        self.destroy()
 
-    def _on_board_drop(self, event) -> None:
-        """Drop handler for the board canvas. Picks the first dropped
-        file whose extension is a known boardview format. Wrong-type
-        drops show a friendly hint instead of silently failing."""
-        paths = self._parse_drop_data(event.data)
-        match = next(
-            (p for p in paths if p.suffix.lower() in self.BOARD_EXTS),
-            None,
-        )
-        if match is None:
-            messagebox.showinfo(
-                "Not a boardview",
-                "Drop a boardview file here. Supported extensions:\n\n  "
-                + "  ".join(self.BOARD_EXTS),
-            )
+    def _push_menu_state(self) -> None:
+        """The View menu's two check items are shared by all tabs, so only
+        the current tab may write them."""
+        app = self.app
+        if getattr(app, "current_tab", None) is not self:
             return
-        self._open_board_path(match)
-
-    @staticmethod
-    def _title_for(path: Optional[Path]) -> str:
-        if path:
-            return f"Boardviewer — {path.name}"
-        return "Boardviewer"
+        app._mirror_var.set(self.canvas.is_mirrored)
+        app._pads_var.set(self.canvas.show_all_pins)
 
     def _build_pin_to_net(self) -> None:
         self._pin_to_net = {}
@@ -264,89 +215,7 @@ class ViewerApp(tk.Tk):
     def net_for_pin(self, refdes: str, pin: str) -> Optional[str]:
         return self._pin_to_net.get((refdes, pin))
 
-    def _is_typing(self) -> bool:
-        focus = self.focus_get()
-        if not isinstance(focus, (tk.Entry, ttk.Entry, tk.Text)):
-            return False
-        # ttk.Combobox subclasses ttk.Entry, so the isinstance check above
-        # matches it. In readonly state it doesn't accept typed text — it
-        # only does prefix-match navigation. Single-char shortcuts (L, T,
-        # M) MUST still fire when the layer dropdown has focus, otherwise
-        # users get the "T does nothing after I clicked the dropdown"
-        # symptom on multi-layer boards.
-        if isinstance(focus, ttk.Combobox):
-            try:
-                if str(focus.cget("state")) == "readonly":
-                    return False
-            except tk.TclError:
-                pass
-        return True
-
-    def _safe(self, action: Callable[[], None]) -> None:
-        if self._is_typing():
-            return
-        action()
-
     def _build_ui(self) -> None:
-        # Menu
-        menubar = tk.Menu(self)
-        file_menu = tk.Menu(menubar, tearoff=False)
-        file_menu.add_command(label="Open boardview…",
-                              command=self._menu_open_board, accelerator="Ctrl+O")
-        self.recent_menu = tk.Menu(file_menu, tearoff=False)
-        file_menu.add_cascade(label="Open recent", menu=self.recent_menu)
-        file_menu.add_separator()
-        file_menu.add_command(label="Quit", command=self.quit, accelerator="Ctrl+Q")
-        menubar.add_cascade(label="File", menu=file_menu)
-
-        view_menu = tk.Menu(menubar, tearoff=False)
-        view_menu.add_command(label="Reset view (Home)",
-                              command=lambda: self.canvas.reset_view())
-        view_menu.add_command(label="Cycle layer (L)",
-                              command=self._toggle_layer)
-        view_menu.add_command(label="Toggle traces (T)",
-                              command=self._toggle_traces)
-        view_menu.add_command(label="Toggle measure (M)",
-                              command=self._toggle_measure)
-        # "Always show pads": pin dots for every component on the viewed
-        # layer, and any pad is a one-click component+pin pick. The
-        # BooleanVar mirrors canvas.show_all_pins (kept in sync by
-        # `_sync_pads_widgets`); the menu entry itself drives the toggle.
-        self._pads_var = tk.BooleanVar(value=False)
-        view_menu.add_checkbutton(label="Always show pads", accelerator="P",
-                                  variable=self._pads_var,
-                                  command=self._on_pads_menu_pick)
-        view_menu.add_separator()
-        # "Mirror view": flips the board left-right. The check shows what
-        # is drawn now, so on BOTTOM (which mirrors automatically, as if
-        # the board were turned over) it is ticked, and unticking it shows
-        # the bottom side without the flip. Kept in sync by
-        # `_sync_mirror_widgets`, which `_sync_layer_widgets` calls on
-        # every layer change.
-        self._mirror_var = tk.BooleanVar(value=False)
-        view_menu.add_checkbutton(label="Mirror view", accelerator="X",
-                                  variable=self._mirror_var,
-                                  command=self._toggle_mirror)
-        view_menu.add_command(label="Rotate 90°  CCW",
-                              command=lambda: self.canvas.rotate(1))
-        view_menu.add_command(label="Rotate 90°  CW",
-                              command=lambda: self.canvas.rotate(-1))
-        menubar.add_cascade(label="View", menu=view_menu)
-
-        settings_menu = tk.Menu(menubar, tearoff=False)
-        settings_menu.add_command(label="Decryption keys…",
-                                  command=self._open_key_manager)
-        menubar.add_cascade(label="Settings", menu=settings_menu)
-
-        help_menu = tk.Menu(menubar, tearoff=False)
-        help_menu.add_command(label="Report an issue…",
-                              command=self._report_issue)
-        help_menu.add_separator()
-        help_menu.add_command(label="About", command=self._show_about)
-        menubar.add_cascade(label="Help", menu=help_menu)
-
-        self.config(menu=menubar)
-
         # Toolbar with search
         toolbar = ttk.Frame(self, padding=(8, 4))
         toolbar.pack(fill="x")
@@ -436,6 +305,13 @@ class ViewerApp(tk.Tk):
                                      command=self._toggle_mirror, width=11)
         self.mirror_btn.pack(side="right", padx=(4, 0))
 
+        # Status bar. Packed before the paned layout so it always keeps
+        # its row when the window is small.
+        self.status = ttk.Label(
+            self, text="", anchor="w", relief="sunken", padding=(6, 2),
+        )
+        self.status.pack(fill="x", side="bottom")
+
         # Main paned layout: left = info tabs, right = board canvas
         paned = ttk.Panedwindow(self, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=4, pady=4)
@@ -462,151 +338,6 @@ class ViewerApp(tk.Tk):
         self.canvas = make_board_canvas(canvas_frame, self.board)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.set_traces_change_callback(self._on_traces_change)
-
-        # Status bar
-        self.status = ttk.Label(
-            self, text="", anchor="w", relief="sunken", padding=(6, 2),
-        )
-        self.status.pack(fill="x", side="bottom")
-
-    # ----- recent files menu ------------------------------------------------
-
-    def _rebuild_recent_menu(self) -> None:
-        self.recent_menu.delete(0, "end")
-        recent = _get_recent()
-        if not recent:
-            self.recent_menu.add_command(label="(no recent files)", state="disabled")
-            return
-        for path_str in recent:
-            label = Path(path_str).name
-            self.recent_menu.add_command(
-                label=label,
-                command=lambda p=path_str: self._open_board_path(Path(p)),
-            )
-        self.recent_menu.add_separator()
-        self.recent_menu.add_command(
-            label="Clear recent",
-            command=lambda: (_clear_recent_persisted(), self._rebuild_recent_menu()),
-        )
-
-    # ----- file open --------------------------------------------------------
-
-    def _menu_open_board(self) -> None:
-        path = filedialog.askopenfilename(
-            title="Open boardview",
-            filetypes=_BOARD_FILETYPES,
-            initialdir=_last_dir() or ".",
-        )
-        if not path:
-            return
-        self._open_board_path(Path(path))
-
-    def _open_board_path(self, path: Path, key=None) -> None:
-        try:
-            board = parse_board(path, key=key)
-        except FZKeyError as exc:
-            # ASUS (RC6) .fz with a missing or bad key - prompt and retry.
-            board = self._load_with_key_prompt(path, fmt="fz",
-                                               initial_error=exc)
-            if board is None:
-                return
-        except Exception as exc:
-            messagebox.showerror("Could not load boardview",
-                                 f"{path}\n\n{exc}")
-            return
-        # XZZPCB loads even without a key, but only the cleartext sections.
-        # Offer to supply one so the encrypted part/pin records come in too.
-        if getattr(board, "key_required", False):
-            better = self._load_with_key_prompt(path, fmt="xzz")
-            if better is not None:
-                board = better
-        _remember_board_opened(path)
-        self.board = board
-        self.board_path = path
-        self._count_board_layers()
-        self.title(self._title_for(path))
-        self._build_pin_to_net()
-        self.canvas.set_board(board)
-        self.comp_panel.set_board(board)
-        self.net_panel.set_board(board)
-        self.comp_search.clear()
-        surface_model_warnings(board, parent=self)
-        self.net_search.clear()
-        self._rebuild_recent_menu()
-        self._update_status()
-
-    def _load_with_key_prompt(self, path: Path, *, fmt: str,
-                              initial_error=None):
-        """Prompt for a decryption key and re-parse `path` with it. Returns a
-        BoardModel on success, or None if the user cancels or gives up.
-        `fmt` is "fz" (ASUS, 44 hex words) or "xzz" (16 hex digits)."""
-        nl = chr(10)
-        if fmt == "fz":
-            title = "ASUS FZ key required"
-            ask = (f"{path.name} is an RC6-encrypted ASUS .fz file and no key "
-                   f"was found ({key_path('fz')} or the FZ_KEY env var)."
-                   + nl + nl + "Paste the FZKey (44 x 32-bit hex words):")
-        else:
-            title = "XZZ key required"
-            ask = (f"{path.name} is DES-encrypted and no valid key was found "
-                   f"({key_path('xzz')} or the XZZPCB_KEY env var)."
-                   + nl + nl + "Paste the XZZ key (16 hex digits):")
-        prompt = (str(initial_error) + nl + nl + ask
-                  if initial_error is not None else ask)
-        for _ in range(3):
-            entered = simpledialog.askstring(title, prompt, parent=self)
-            if not entered or not entered.strip():
-                return None
-            entered = entered.strip()
-            try:
-                board = parse_board(path, key=entered)
-            except FZKeyError as exc:
-                prompt = f"That key did not work - {exc}" + nl + nl + ask
-                continue
-            except Exception as exc:
-                messagebox.showerror("Could not load boardview",
-                                     f"{path}{nl}{nl}{exc}", parent=self)
-                return None
-            if getattr(board, "key_required", False):
-                # XZZ: the key parsed but failed its parity check.
-                prompt = ("That key did not validate (parity check failed)."
-                          + nl + nl + ask)
-                continue
-            self._maybe_save_key(fmt, entered)
-            return board
-        messagebox.showwarning(
-            title,
-            ("Giving up after several attempts - the board cannot open "
-             "without a valid key.") if fmt == "fz" else
-            ("Giving up after several attempts - opening without the "
-             "encrypted records."),
-            parent=self)
-        return None
-
-    def _maybe_save_key(self, fmt: str, entered: str) -> None:
-        """Offer to persist a working key locally so the user is not asked
-        again. Opt-in; declining keeps the key for this session only."""
-        nl = chr(10)
-        destination = key_path(fmt)
-        if not messagebox.askyesno(
-                "Remember this key?",
-                f"The key worked. Save it to {destination} so you are not "
-                f"asked again?" + nl + nl
-                + "Official releases never contain keys. This is a plaintext local "
-                + "file; remove data/private before sharing a portable app folder.",
-                parent=self):
-            return
-        try:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(entered + nl, encoding="utf-8")
-            messagebox.showinfo("Key saved",
-                                f"Saved to {destination.resolve()}",
-                                parent=self)
-        except OSError as exc:
-            messagebox.showwarning(
-                "Could not save key",
-                f"{exc}" + nl + nl + "The key still works for this session.",
-                parent=self)
 
     # ----- search callbacks -------------------------------------------------
 
@@ -723,7 +454,7 @@ class ViewerApp(tk.Tk):
         self.info_tabs.select(self.net_panel)
         self._update_status()
 
-    # ----- view menu --------------------------------------------------------
+    # ----- view actions -----------------------------------------------------
 
     def _toggle_layer(self) -> None:
         """Cycle through every available layer (TOP, BOTTOM, then any
@@ -809,19 +540,13 @@ class ViewerApp(tk.Tk):
         on = self.canvas.is_mirrored
         if hasattr(self, "mirror_btn"):
             self.mirror_btn.config(text=f"Mirror: {'ON' if on else 'OFF'}")
-        if hasattr(self, "_mirror_var"):
-            self._mirror_var.set(on)
+        self._push_menu_state()
 
     # ----- "Always show pads" -----------------------------------------------
 
     def _toggle_show_all_pins(self) -> None:
         """P key / toolbar button / View menu: flip the all-pins overlay."""
         self._set_show_all_pins(not self.canvas.show_all_pins)
-
-    def _on_pads_menu_pick(self) -> None:
-        # The checkbutton has already flipped its BooleanVar; push that
-        # state into the canvas (and the config file).
-        self._set_show_all_pins(bool(self._pads_var.get()))
 
     def _set_show_all_pins(self, on: bool, *, persist: bool = True) -> None:
         """Apply the toggle to the canvas, mirror it on the toolbar button
@@ -836,34 +561,9 @@ class ViewerApp(tk.Tk):
         on = self.canvas.show_all_pins
         if hasattr(self, "pads_btn"):
             self.pads_btn.config(text=f"Pads: {'ON' if on else 'OFF'}")
-        if hasattr(self, "_pads_var"):
-            self._pads_var.set(on)
+        self._push_menu_state()
 
-    def _fit_window_to_toolbar(self) -> None:
-        """Widen the initial window when the toolbar's requested width
-        exceeds it (pack never wraps, so the last-packed buttons, Mirror
-        first and then Rotate, would be squeezed or clipped). At 200 % DPI
-        the toolbar needs ~1630 px against the 1500 px default (about
-        1510 px before the Mirror button was added). Capped at the screen
-        width; deliberately NOT a minsize, so small screens can still
-        shrink the window."""
-        toolbar = getattr(self, "toolbar", None)
-        if toolbar is None:
-            return
-        self.update_idletasks()
-        need = toolbar.winfo_reqwidth() + 2 * 4  # paned/pack side margins
-        try:
-            cur_w, cur_h = (int(v) for v in
-                            self.geometry().split("+")[0].split("x"))
-        except ValueError:
-            return
-        if need <= cur_w:
-            return
-        new_w = min(need, max(cur_w, self.winfo_screenwidth() - 40))
-        if new_w > cur_w:
-            self.geometry(f"{new_w}x{cur_h}")
-
-    # ----- status / about ---------------------------------------------------
+    # ----- status -----------------------------------------------------------
 
     def _count_board_layers(self) -> None:
         """Cache the TOP-side component count for the status bar.
@@ -917,6 +617,580 @@ class ViewerApp(tk.Tk):
                     bits.append("measure: click first point")
         self.status.config(text="   ".join(bits))
 
+
+# ----- Main app -----------------------------------------------------------
+
+class ViewerApp(tk.Tk):
+    """The window: menu, tab strip and the stack of `BoardTab`s. Opening a
+    board always adds a tab (or jumps to it when it is already open);
+    closing the last tab quits."""
+
+    def __init__(self, board: BoardModel, board_path: Optional[Path] = None):
+        super().__init__()
+        self.title(self._title_for(board_path))
+        self.geometry("1500x900")
+
+        self.current_tab: Optional[BoardTab] = None
+        self._single_instance = None
+        self._poll_job = None
+        self._opening = False
+        # How tabs are swapped: "raise" (default) stacks every tab in one
+        # grid cell and raises the chosen one, so a tab's GL canvas never
+        # gets unmapped; "forget" removes hidden tabs from the grid
+        # instead. Switchable at run time (env var) in case one of them
+        # misbehaves on some graphics driver.
+        mode = os.environ.get("BOARDVIEW_TAB_SWITCH", "raise").strip().lower()
+        self._tab_switch_mode = mode if mode in ("raise", "forget") else "raise"
+        # View-menu check items, shared by all tabs (the current tab writes
+        # them; see BoardTab._push_menu_state).
+        self._pads_var = tk.BooleanVar(value=False)
+        self._mirror_var = tk.BooleanVar(value=False)
+
+        self._build_menu()
+        self.tab_bar = TabBar(self, on_select=self._on_tab_bar_select,
+                              on_close=self.close_tab)
+        self.tab_bar.pack(fill="x")
+        self.tab_host = ttk.Frame(self)
+        self.tab_host.pack(fill="both", expand=True)
+        self.tab_host.grid_rowconfigure(0, weight=1)
+        self.tab_host.grid_columnconfigure(0, weight=1)
+
+        for keys, action in (
+            (("l", "L"), BoardTab._toggle_layer),
+            (("t", "T"), BoardTab._toggle_traces),
+            (("m", "M"), BoardTab._toggle_measure),
+            (("p", "P"), BoardTab._toggle_show_all_pins),
+            (("x", "X"), BoardTab._toggle_mirror),
+            (("<Escape>",), BoardTab._on_escape),
+        ):
+            for key in keys:
+                self.bind(key, lambda e, a=action: self._safe(
+                    lambda: self._on_tab(a)))
+        self.bind("<Home>", lambda e: self._safe(
+            lambda: self._on_tab(lambda t: t.canvas.reset_view())))
+        self.bind("<Control-o>", lambda e: self._menu_open_board())
+        self.bind("<Control-O>", lambda e: self._menu_open_board())
+        self.bind("<Control-q>", lambda e: self._quit_app())
+        self.bind("<Control-Q>", lambda e: self._quit_app())
+        for key in ("<Control-w>", "<Control-W>", "<Control-F4>"):
+            self.bind(key, lambda e: self._close_current())
+        for key, delta in (("<Control-Tab>", 1), ("<Control-Next>", 1),
+                           ("<Control-Shift-Tab>", -1),
+                           ("<Control-Prior>", -1)):
+            self.bind(key, lambda e, d=delta: self._cycle_tab(d))
+        self.protocol("WM_DELETE_WINDOW", self._on_close_window)
+
+        self._dnd_ready = self._enable_drag_and_drop()
+
+        self.add_board_tab(board, board_path)
+        self._fit_window_to_toolbar()
+        if board_path:
+            _add_recent(board_path)
+        self._rebuild_recent_menu()
+
+    # Boardview extensions accepted by `parse_board()`. Single source of
+    # truth shared between the menu picker and the drop handler.
+    BOARD_EXTS = (".cad", ".brd", ".brd2", ".bv", ".tvw", ".fz", ".pcb", ".asc")
+
+    # ----- views onto the current tab ---------------------------------------
+
+    @property
+    def board(self) -> Optional[BoardModel]:
+        return self.current_tab.board if self.current_tab else None
+
+    @property
+    def board_path(self) -> Optional[Path]:
+        return self.current_tab.board_path if self.current_tab else None
+
+    @property
+    def canvas(self):
+        return self.current_tab.canvas if self.current_tab else None
+
+    def _on_tab(self, action: Callable[["BoardTab"], None]) -> None:
+        """Run `action(tab)` on the current tab, if there is one."""
+        tab = self.current_tab
+        if tab is not None:
+            action(tab)
+
+    # ----- tabs -------------------------------------------------------------
+
+    def add_board_tab(self, board: BoardModel,
+                      board_path: Optional[Path]) -> "BoardTab":
+        """Create a tab for an already-parsed board, put it right of the
+        current tab and show it."""
+        tab = BoardTab(self.tab_host, self, board, board_path)
+        tab.grid(row=0, column=0, sticky="nsew")
+        self.tab_bar.add_tab(tab, tab.display_name)
+        self.select_tab(tab)
+        return tab
+
+    def _find_tab(self, path: Path) -> Optional["BoardTab"]:
+        key = _path_key(path)
+        for tab in self.tab_bar.keys():
+            if tab.path_key == key:
+                return tab
+        return None
+
+    def select_tab(self, tab: "BoardTab") -> None:
+        if tab is self.current_tab:
+            return
+        previous = self.current_tab
+        self.current_tab = tab
+        self.tab_bar.select_tab(tab)
+        if previous is not None:
+            previous.set_active(False)
+            if self._tab_switch_mode == "forget":
+                previous.grid_remove()
+        if self._tab_switch_mode == "forget":
+            tab.grid()
+        tab.tkraise()
+        tab.set_active(True)
+        self.title(self._title_for(tab.board_path))
+        tab._push_menu_state()
+        # Focus may still sit in a widget of the tab just hidden (e.g. its
+        # search box); that would also make `_is_typing` swallow shortcuts.
+        try:
+            tab.canvas.focus_set()
+        except tk.TclError:
+            pass
+
+    def _on_tab_bar_select(self, tab: "BoardTab") -> None:
+        """The user clicked a tab (the strip already marked it current)."""
+        self.select_tab(tab)
+
+    def close_tab(self, tab: "BoardTab") -> None:
+        """Close one tab; closing the last one quits the program."""
+        if tab not in self.tab_bar.model:
+            return
+        if len(self.tab_bar.model) <= 1:
+            self._quit_app()
+            return
+        was_current = tab is self.current_tab
+        replacement = self.tab_bar.remove_tab(tab)
+        if was_current:
+            self.current_tab = None
+            if replacement is not None:
+                self.select_tab(replacement)
+        tab.shutdown()
+        gc.collect()      # a closed board can be hundreds of MB
+
+    def _close_current(self) -> str:
+        if self.current_tab is not None:
+            self.close_tab(self.current_tab)
+        return "break"
+
+    def _cycle_tab(self, delta: int) -> str:
+        key = self.tab_bar.step(delta)
+        if key is not None:
+            self.select_tab(key)
+        return "break"
+
+    # ----- shutdown ---------------------------------------------------------
+
+    def _begin_shutdown(self) -> None:
+        """Stop accepting files from other launches. Done first so a file
+        opened while we exit starts a new viewer instead of vanishing into
+        this one."""
+        instance, self._single_instance = self._single_instance, None
+        if self._poll_job is not None:
+            try:
+                self.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        if instance is not None:
+            instance.close()
+
+    def _quit_app(self) -> None:
+        self._begin_shutdown()
+        self.quit()
+
+    def _on_close_window(self) -> None:
+        self._begin_shutdown()
+        self.destroy()
+
+    # ----- files opened from outside (Explorer double-click) ----------------
+
+    def attach_single_instance(self, instance) -> None:
+        """Start serving files that other launches forward to this window."""
+        self._single_instance = instance
+        self._poll_job = self.after(100, self._poll_single_instance)
+
+    def _poll_single_instance(self) -> None:
+        self._poll_job = None
+        instance = self._single_instance
+        if instance is None:
+            return
+        try:
+            if not self._opening:
+                paths = instance.poll()
+                if paths is not None:
+                    self._open_forwarded(paths)
+        finally:
+            if self._single_instance is not None:
+                self._poll_job = self.after(150, self._poll_single_instance)
+
+    def _open_forwarded(self, paths: List[str]) -> None:
+        self._opening = True
+        try:
+            self._bring_to_front()
+            for raw in paths:
+                self.open_board_path(Path(raw))
+        finally:
+            self._opening = False
+
+    def _bring_to_front(self) -> None:
+        try:
+            self.deiconify()          # restores a minimised window
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(120, lambda: self.attributes("-topmost", False))
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    # ----- drag and drop ----------------------------------------------------
+
+    def _enable_drag_and_drop(self) -> bool:
+        """Activate tkinterdnd2 on the Tk root. Canvases register
+        themselves afterwards via `register_drop_target`.
+
+        Optional dependency: a colleague who hasn't run
+        `pip install tkinterdnd2` still gets a working viewer, just
+        without the drop affordance. The hint goes to stderr (visible
+        on CLI launches) so it doesn't spam a popup."""
+        try:
+            from tkinterdnd2 import TkinterDnD
+        except ImportError:
+            import sys
+            print(
+                "[viewer] tkinterdnd2 not installed -- drag/drop disabled. "
+                "Install with: pip install tkinterdnd2",
+                file=sys.stderr,
+            )
+            return False
+        try:
+            # Activates the tkdnd Tcl extension on the existing Tk
+            # interpreter. Pass the WIDGET (self), not self.tk — the
+            # _require helper indexes off widget.tk internally.
+            TkinterDnD._require(self)
+        except Exception as exc:
+            import sys
+            print(
+                f"[viewer] tkdnd activation failed -- drag/drop disabled "
+                f"({exc.__class__.__name__}: {exc})",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
+    def register_drop_target(self, widget: tk.Misc) -> None:
+        """Make `widget` accept dropped boardview files (no-op when
+        drag-drop is unavailable)."""
+        if not self._dnd_ready:
+            return
+        try:
+            from tkinterdnd2 import DND_FILES
+            widget.drop_target_register(DND_FILES)
+            widget.dnd_bind("<<Drop>>", self._on_board_drop)
+        except Exception as exc:
+            import sys
+            print(f"[viewer] drop target registration failed ({exc})",
+                  file=sys.stderr)
+
+    def _parse_drop_data(self, data: str) -> List[Path]:
+        """Convert raw `event.data` (a Tcl-list-encoded string of paths)
+        into Path objects. tkdnd brace-quotes paths with spaces; using
+        tk.splitlist handles that correctly where naive `.split()`
+        would corrupt them."""
+        try:
+            raw = self.tk.splitlist(data)
+        except Exception:
+            raw = data.split()
+        return [Path(p) for p in raw]
+
+    def _on_board_drop(self, event) -> None:
+        """Drop handler for the board canvas. Every dropped file whose
+        extension is a known boardview format opens in its own tab.
+        Wrong-type drops show a friendly hint instead of silently failing."""
+        paths = self._parse_drop_data(event.data)
+        matches = [p for p in paths if p.suffix.lower() in self.BOARD_EXTS]
+        if not matches:
+            messagebox.showinfo(
+                "Not a boardview",
+                "Drop a boardview file here. Supported extensions:\n\n  "
+                + "  ".join(self.BOARD_EXTS),
+            )
+            return
+        for path in matches:
+            self.open_board_path(path)
+
+    @staticmethod
+    def _title_for(path: Optional[Path]) -> str:
+        if path:
+            return f"Boardviewer — {path.name}"
+        return "Boardviewer"
+
+    def _is_typing(self) -> bool:
+        focus = self.focus_get()
+        if not isinstance(focus, (tk.Entry, ttk.Entry, tk.Text)):
+            return False
+        # ttk.Combobox subclasses ttk.Entry, so the isinstance check above
+        # matches it. In readonly state it doesn't accept typed text — it
+        # only does prefix-match navigation. Single-char shortcuts (L, T,
+        # M) MUST still fire when the layer dropdown has focus, otherwise
+        # users get the "T does nothing after I clicked the dropdown"
+        # symptom on multi-layer boards.
+        if isinstance(focus, ttk.Combobox):
+            try:
+                if str(focus.cget("state")) == "readonly":
+                    return False
+            except tk.TclError:
+                pass
+        return True
+
+    def _safe(self, action: Callable[[], None]) -> None:
+        if self._is_typing():
+            return
+        action()
+
+    def _build_menu(self) -> None:
+        menubar = tk.Menu(self)
+        file_menu = tk.Menu(menubar, tearoff=False)
+        file_menu.add_command(label="Open boardview…",
+                              command=self._menu_open_board, accelerator="Ctrl+O")
+        self.recent_menu = tk.Menu(file_menu, tearoff=False)
+        file_menu.add_cascade(label="Open recent", menu=self.recent_menu)
+        file_menu.add_separator()
+        file_menu.add_command(label="Close tab",
+                              command=self._close_current, accelerator="Ctrl+W")
+        file_menu.add_separator()
+        file_menu.add_command(label="Quit", command=self._quit_app,
+                              accelerator="Ctrl+Q")
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        view_menu = tk.Menu(menubar, tearoff=False)
+        view_menu.add_command(
+            label="Reset view (Home)",
+            command=lambda: self._on_tab(lambda t: t.canvas.reset_view()))
+        view_menu.add_command(
+            label="Cycle layer (L)",
+            command=lambda: self._on_tab(BoardTab._toggle_layer))
+        view_menu.add_command(
+            label="Toggle traces (T)",
+            command=lambda: self._on_tab(BoardTab._toggle_traces))
+        view_menu.add_command(
+            label="Toggle measure (M)",
+            command=lambda: self._on_tab(BoardTab._toggle_measure))
+        # "Always show pads": pin dots for every component on the viewed
+        # layer, and any pad is a one-click component+pin pick. The
+        # BooleanVar mirrors the current tab's canvas.show_all_pins (kept
+        # in sync by `BoardTab._sync_pads_widgets`); the menu entry itself
+        # drives the toggle.
+        view_menu.add_checkbutton(label="Always show pads", accelerator="P",
+                                  variable=self._pads_var,
+                                  command=self._on_pads_menu_pick)
+        view_menu.add_separator()
+        # "Mirror view": flips the board left-right. The check shows what
+        # is drawn now, so on BOTTOM (which mirrors automatically, as if
+        # the board were turned over) it is ticked, and unticking it shows
+        # the bottom side without the flip. Kept in sync by
+        # `BoardTab._sync_mirror_widgets`, which `_sync_layer_widgets`
+        # calls on every layer change.
+        view_menu.add_checkbutton(
+            label="Mirror view", accelerator="X",
+            variable=self._mirror_var,
+            command=lambda: self._on_tab(BoardTab._toggle_mirror))
+        view_menu.add_command(
+            label="Rotate 90°  CCW",
+            command=lambda: self._on_tab(lambda t: t.canvas.rotate(1)))
+        view_menu.add_command(
+            label="Rotate 90°  CW",
+            command=lambda: self._on_tab(lambda t: t.canvas.rotate(-1)))
+        menubar.add_cascade(label="View", menu=view_menu)
+
+        settings_menu = tk.Menu(menubar, tearoff=False)
+        settings_menu.add_command(label="Decryption keys…",
+                                  command=self._open_key_manager)
+        menubar.add_cascade(label="Settings", menu=settings_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label="Report an issue…",
+                              command=self._report_issue)
+        help_menu.add_separator()
+        help_menu.add_command(label="About", command=self._show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+
+        self.config(menu=menubar)
+
+    def _on_pads_menu_pick(self) -> None:
+        # The checkbutton has already flipped its BooleanVar; push that
+        # state into the current tab's canvas (and the config file).
+        on = bool(self._pads_var.get())
+        self._on_tab(lambda t: t._set_show_all_pins(on))
+
+    def _rebuild_recent_menu(self) -> None:
+        self.recent_menu.delete(0, "end")
+        recent = _get_recent()
+        if not recent:
+            self.recent_menu.add_command(label="(no recent files)", state="disabled")
+            return
+        for path_str in recent:
+            label = Path(path_str).name
+            self.recent_menu.add_command(
+                label=label,
+                command=lambda p=path_str: self.open_board_path(Path(p)),
+            )
+        self.recent_menu.add_separator()
+        self.recent_menu.add_command(
+            label="Clear recent",
+            command=lambda: (_clear_recent_persisted(), self._rebuild_recent_menu()),
+        )
+
+    # ----- file open --------------------------------------------------------
+
+    def _menu_open_board(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Open boardview",
+            filetypes=_BOARD_FILETYPES,
+            initialdir=_last_dir() or ".",
+        )
+        if not path:
+            return
+        self.open_board_path(Path(path))
+
+    def open_board_path(self, path: Path, key=None) -> Optional["BoardTab"]:
+        """Open `path` in a new tab, or switch to its tab when it is
+        already open. Returns the tab, or None when loading failed or was
+        cancelled."""
+        existing = self._find_tab(path)
+        if existing is not None:
+            self.select_tab(existing)
+            return existing
+        try:
+            board = parse_board(path, key=key)
+        except FZKeyError as exc:
+            # ASUS (RC6) .fz with a missing or bad key - prompt and retry.
+            board = self._load_with_key_prompt(path, fmt="fz",
+                                               initial_error=exc)
+            if board is None:
+                return None
+        except Exception as exc:
+            messagebox.showerror("Could not load boardview",
+                                 f"{path}\n\n{exc}")
+            return None
+        # XZZPCB loads even without a key, but only the cleartext sections.
+        # Offer to supply one so the encrypted part/pin records come in too.
+        if getattr(board, "key_required", False):
+            better = self._load_with_key_prompt(path, fmt="xzz")
+            if better is not None:
+                board = better
+        _remember_board_opened(path)
+        tab = self.add_board_tab(board, path)
+        surface_model_warnings(board, parent=self)
+        self._rebuild_recent_menu()
+        return tab
+
+    def _load_with_key_prompt(self, path: Path, *, fmt: str,
+                              initial_error=None):
+        """Prompt for a decryption key and re-parse `path` with it. Returns a
+        BoardModel on success, or None if the user cancels or gives up.
+        `fmt` is "fz" (ASUS, 44 hex words) or "xzz" (16 hex digits)."""
+        nl = chr(10)
+        if fmt == "fz":
+            title = "ASUS FZ key required"
+            ask = (f"{path.name} is an RC6-encrypted ASUS .fz file and no key "
+                   f"was found ({key_path('fz')} or the FZ_KEY env var)."
+                   + nl + nl + "Paste the FZKey (44 x 32-bit hex words):")
+        else:
+            title = "XZZ key required"
+            ask = (f"{path.name} is DES-encrypted and no valid key was found "
+                   f"({key_path('xzz')} or the XZZPCB_KEY env var)."
+                   + nl + nl + "Paste the XZZ key (16 hex digits):")
+        prompt = (str(initial_error) + nl + nl + ask
+                  if initial_error is not None else ask)
+        for _ in range(3):
+            entered = simpledialog.askstring(title, prompt, parent=self)
+            if not entered or not entered.strip():
+                return None
+            entered = entered.strip()
+            try:
+                board = parse_board(path, key=entered)
+            except FZKeyError as exc:
+                prompt = f"That key did not work - {exc}" + nl + nl + ask
+                continue
+            except Exception as exc:
+                messagebox.showerror("Could not load boardview",
+                                     f"{path}{nl}{nl}{exc}", parent=self)
+                return None
+            if getattr(board, "key_required", False):
+                # XZZ: the key parsed but failed its parity check.
+                prompt = ("That key did not validate (parity check failed)."
+                          + nl + nl + ask)
+                continue
+            self._maybe_save_key(fmt, entered)
+            return board
+        messagebox.showwarning(
+            title,
+            ("Giving up after several attempts - the board cannot open "
+             "without a valid key.") if fmt == "fz" else
+            ("Giving up after several attempts - opening without the "
+             "encrypted records."),
+            parent=self)
+        return None
+
+    def _maybe_save_key(self, fmt: str, entered: str) -> None:
+        """Offer to persist a working key locally so the user is not asked
+        again. Opt-in; declining keeps the key for this session only."""
+        nl = chr(10)
+        destination = key_path(fmt)
+        if not messagebox.askyesno(
+                "Remember this key?",
+                f"The key worked. Save it to {destination} so you are not "
+                f"asked again?" + nl + nl
+                + "Official releases never contain keys. This is a plaintext local "
+                + "file; remove data/private before sharing a portable app folder.",
+                parent=self):
+            return
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(entered + nl, encoding="utf-8")
+            messagebox.showinfo("Key saved",
+                                f"Saved to {destination.resolve()}",
+                                parent=self)
+        except OSError as exc:
+            messagebox.showwarning(
+                "Could not save key",
+                f"{exc}" + nl + nl + "The key still works for this session.",
+                parent=self)
+
+    def _fit_window_to_toolbar(self) -> None:
+        """Widen the initial window when the toolbar's requested width
+        exceeds it (pack never wraps, so the last-packed buttons, Mirror
+        first and then Rotate, would be squeezed or clipped). At 200 % DPI
+        the toolbar needs ~1630 px against the 1500 px default (about
+        1510 px before the Mirror button was added). Capped at the screen
+        width; deliberately NOT a minsize, so small screens can still
+        shrink the window."""
+        tab = self.current_tab
+        toolbar = getattr(tab, "toolbar", None)
+        if toolbar is None:
+            return
+        self.update_idletasks()
+        need = toolbar.winfo_reqwidth() + 2 * 4  # side margins
+        try:
+            cur_w, cur_h = (int(v) for v in
+                            self.geometry().split("+")[0].split("x"))
+        except ValueError:
+            return
+        if need <= cur_w:
+            return
+        new_w = min(need, max(cur_w, self.winfo_screenwidth() - 40))
+        if new_w > cur_w:
+            self.geometry(f"{new_w}x{cur_h}")
+
+    # ----- about ------------------------------------------------------------
+
     def _current_board_format(self) -> Optional[str]:
         path = getattr(self, "board_path", None)
         if not path:
@@ -943,6 +1217,9 @@ class ViewerApp(tk.Tk):
             existing.focus_set()
             return
         self._key_manager = KeyManagerDialog(self)
+
+
+# Decryption-key slots shown in the key manager: (format, title, hint).
 
 
 # Decryption-key slots shown in the key manager: (format, title, hint).
@@ -1422,9 +1699,10 @@ def main() -> None:
     check_native_dlls("viewer")
 
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
-    ap.add_argument("board", nargs="?",
-                    help="Path to a boardview file (.cad/.brd/.brd2/.bv/.tvw/.fz/.pcb). "
-                         "If omitted you'll be prompted.")
+    ap.add_argument("boards", nargs="*", metavar="board",
+                    help="Path(s) to boardview file(s) "
+                         "(.cad/.brd/.brd2/.bv/.tvw/.fz/.pcb); each one opens "
+                         "in its own tab. If omitted you'll be prompted.")
     ap.add_argument("--smoke-test", action="store_true",
                     help="Initialize and exit (no mainloop)")
     ap.add_argument("--key", default=None,
@@ -1434,17 +1712,34 @@ def main() -> None:
                          "via the FZ_KEY / XZZPCB_KEY environment variables.")
     args = ap.parse_args()
 
-    if args.board:
-        board_path: Optional[Path] = Path(args.board)
-    else:
+    board_paths: List[Path] = [Path(p) for p in args.boards]
+
+    # One viewer window per user (Windows). If a viewer is already running,
+    # hand it these files (or just ask it to come to the front) and exit;
+    # it opens each file in a new tab. Otherwise this process becomes the
+    # viewer and listens for later launches. Skipped for --smoke-test.
+    instance = None
+    if not args.smoke_test and single_instance.enabled():
+        instance = single_instance.SingleInstance.for_current_user()
+        forwarded = [os.path.abspath(str(p)) for p in board_paths]
+        if not instance.claim(forwarded):
+            return
+        if not instance.active:
+            instance = None     # pipe unusable: run as a normal window
+
+    if not board_paths:
         if args.smoke_test:
             ap.error("--smoke-test requires a board path")
         # Recent-boards launcher (falls back to the file dialog when
         # the recent list is empty). Destroys its own tk root first.
-        board_path = _pick_startup_board()
-        if board_path is None:
+        picked = _pick_startup_board()
+        if picked is None:
+            if instance is not None:
+                instance.close()
             return
-        _remember_dir(board_path)
+        _remember_dir(picked)
+        board_paths = [picked]
+    board_path = board_paths[0]
 
     try:
         board = _load_startup_board(board_path, key=args.key,
@@ -1457,6 +1752,8 @@ def main() -> None:
         sys.exit(2)
 
     if board is None:  # The user cancelled the key dialog.
+        if instance is not None:
+            instance.close()
         return
     app = ViewerApp(board, board_path=board_path)
     if args.smoke_test:
@@ -1468,8 +1765,9 @@ def main() -> None:
         print(f"  board:        {board_path}")
         print(f"  components:   {len(board.components)} ({n_top} TOP / {n_bot} BOTTOM)")
         print(f"  nets:         {len(board.signals)}")
-        print(f"  pin->net:     {len(app._pin_to_net)} entries")
+        print(f"  pin->net:     {len(app.current_tab._pin_to_net)} entries")
         print(f"  initial view: {app.canvas.view_layer}")
+        print(f"  tabs:         {len(app.tab_bar.keys())}")
         warnings = getattr(board, "warnings", None) or []
         if warnings:
             print(f"  parser warnings: {len(warnings)}")
@@ -1477,11 +1775,21 @@ def main() -> None:
                 print(f"    - {w}")
         app.destroy()
         return
+    # Boards beyond the first (several files on the command line) open as
+    # further tabs once the window is up.
+    for extra in board_paths[1:]:
+        app.after_idle(lambda p=extra: app.open_board_path(p, key=args.key))
+    if instance is not None:
+        app.attach_single_instance(instance)
     # Defer the warning dialog to after_idle so it appears once the
     # main window has rendered — popping it before mainloop() makes
     # it appear on top of an empty window, which looks broken.
     app.after_idle(lambda: surface_model_warnings(board, parent=app))
-    app.mainloop()
+    try:
+        app.mainloop()
+    finally:
+        if instance is not None:
+            instance.close()
 
 
 if __name__ == "__main__":
