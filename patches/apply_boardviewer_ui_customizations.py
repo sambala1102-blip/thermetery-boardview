@@ -120,9 +120,19 @@ layout_pattern = re.compile(
 )
 layout_matches = list(layout_pattern.finditer(viewer))
 if len(layout_matches) != 1:
+    print("DEBUG_VIEWER_CLASSES:")
+    for n, line in enumerate(viewer.splitlines(), 1):
+        if re.match(r"^class ", line) or any(k in line for k in (
+            "Panedwindow", "Notebook(", "ComponentInfoPanel", "NetInfoPanel",
+            "make_board_canvas", "canvas_frame", "info_frame", "BoardTab",
+        )):
+            print(f"{n}: {line}")
+    print("DEBUG_SOURCE_PY_FILES:")
+    for candidate in sorted((root / "src").glob("*.py")):
+        print(candidate.name)
     raise SystemExit(
         "Could not uniquely locate main paned layout in viewer.py "
-        f"(found {len(layout_matches)}); refusing to guess."
+        f"(found {len(layout_matches)}); see DEBUG output."
     )
 new_layout = '''        # Main paned layout: board canvas on the left, info tabs on the right.
         paned = ttk.Panedwindow(self, orient="horizontal")
