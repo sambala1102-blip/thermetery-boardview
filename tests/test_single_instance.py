@@ -214,6 +214,38 @@ class ElectionTests(_Base):
         self.assertFalse(inst._forward_with_timeout(["a.tvw"], timeout=0.2))
         self.assertTrue(started.is_set())
 
+    def test_close_stops_the_accept_thread_before_returning(self):
+        inst = self.make()
+        inst.claim([])
+        thread = inst._thread
+        self.assertTrue(thread.is_alive())
+        inst.close()
+        self.assertFalse(thread.is_alive())
+        # The wake-up token must never surface as a file to open.
+        self.assertIsNone(inst.poll())
+
+    def test_stop_token_is_ignored_unless_the_viewer_is_closing(self):
+        primary = self.make()
+        primary.claim([])
+        try:
+            with Client(self.address, family=self.family, authkey=KEY) as c:
+                c.send_bytes(single_instance._STOP)
+        except OSError:
+            pass
+        threading.Event().wait(0.3)
+        self.assertTrue(primary._thread.is_alive())     # still serving
+        self.assertIsNone(primary.poll())
+        self.assertFalse(self.make().claim(["/boards/still-works.tvw"]))
+        self.assertEqual(self.wait_for(primary), ["/boards/still-works.tvw"])
+
+    def test_pipe_is_free_for_the_next_launch_right_after_close(self):
+        first = self.make()
+        first.claim([])
+        first.close()
+        second = self.make()
+        self.assertTrue(second.claim([], attempts=1))
+        self.assertTrue(second.active)
+
     def test_close_is_idempotent(self):
         inst = self.make()
         inst.claim([])

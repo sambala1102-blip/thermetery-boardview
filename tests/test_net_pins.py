@@ -1,0 +1,46 @@
+from types import SimpleNamespace as NS
+
+from src.board_canvas import CanvasCommon
+
+
+def _board(n):
+    shapes = {"S": NS(pins=[("1", 0.0, 0.0), ("2", 10.0, 0.0)])}
+    comps = {f"C{i}": NS(shape="S", layer="TOP", x=float(i * 100), y=5.0,
+                         rotation=0.0) for i in range(n)}
+    comps["B1"] = NS(shape="S", layer="BOTTOM", x=0.0, y=0.0, rotation=0.0)
+    sigs = {"GND": [(f"C{i}", "1") for i in range(n)] + [("B1", "1")]}
+    return NS(components=comps, shapes=shapes, signals=sigs)
+
+
+def _canvas(board, net="GND", layer="TOP"):
+    c = CanvasCommon.__new__(CanvasCommon)
+    c.board, c._selected_net, c._view_layer, c.zoom = board, net, layer, 1.0
+    return c
+
+
+def test_all_pins_returned_without_cap():
+    c = _canvas(_board(5000))
+    xs, ys = c._net_pin_points()
+    assert len(xs) == len(ys) == 5000
+
+
+def test_layer_filter_and_cache():
+    c = _canvas(_board(3))
+    xs, _ = c._net_pin_points()
+    assert len(xs) == 3
+    assert c._net_pin_points()[0] is xs            # cached
+    c._view_layer = "BOTTOM"
+    assert len(c._net_pin_points()[0]) == 1
+
+
+def test_no_net():
+    assert _canvas(_board(3), net=None)._net_pin_points() == ([], [])
+    assert _canvas(_board(3), net="XX")._net_pin_points() == ([], [])
+
+
+def test_rotation():
+    b = _board(1)
+    b.components["C0"].rotation = 90.0
+    b.signals["GND"] = [("C0", "2")]
+    xs, ys = _canvas(b)._net_pin_points()
+    assert abs(xs[0] - 0.0) < 1e-6 and abs(ys[0] - 15.0) < 1e-6

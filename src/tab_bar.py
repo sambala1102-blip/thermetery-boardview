@@ -166,7 +166,7 @@ class TabBar(tk.Canvas):
     TAB_BG = "#e6e8ec"
     TAB_HOVER_BG = "#f0f1f4"
     TAB_SEL_BG = "#ffffff"
-    ACCENT = "#3b78d8"
+    ACCENT = "#d9a400"
     BORDER = "#b4b8bf"
     TEXT = "#202124"
     TEXT_DIM = "#4a4d52"

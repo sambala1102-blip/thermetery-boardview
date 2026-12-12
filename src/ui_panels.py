@@ -234,13 +234,13 @@ class ComponentInfoPanel(ttk.Frame):
         self, parent: tk.Misc, board: BoardModel,
         on_pin_select: Optional[Callable[[str], None]] = None,
     ):
-        super().__init__(parent, padding=6)
+        super().__init__(parent, padding=2)
         self._index_board(board)
         self.on_pin_select = on_pin_select
         self.current_refdes: Optional[str] = None
 
         self.header_txt = tk.Text(
-            self, height=8, font=("Consolas", 9), wrap="none",
+            self, height=4, font=("Consolas", 9), wrap="none",
             relief="flat", background="#f6f6f9",
         )
         self.header_txt.pack(fill="x", padx=2, pady=(2, 4))
@@ -258,12 +258,12 @@ class ComponentInfoPanel(ttk.Frame):
         pins_frame = ttk.Frame(self)
         pins_frame.pack(fill="both", expand=True, padx=2, pady=(0, 2))
         self.pins_tree = ttk.Treeview(
-            pins_frame, columns=("net",), show="tree headings", height=10,
+            pins_frame, columns=("net",), show="tree headings", height=6,
         )
         self.pins_tree.heading("#0", text="Pin")
         self.pins_tree.heading("net", text="Net")
-        self.pins_tree.column("#0", width=80, stretch=False, anchor="w")
-        self.pins_tree.column("net", width=240, stretch=True)
+        self.pins_tree.column("#0", width=58, stretch=False, anchor="w")
+        self.pins_tree.column("net", width=115, stretch=True)
         sb = ttk.Scrollbar(pins_frame, orient="vertical",
                            command=self.pins_tree.yview)
         self.pins_tree.config(yscrollcommand=sb.set)
@@ -413,7 +413,7 @@ class NetInfoPanel(ttk.Frame):
         self, parent: tk.Misc, board: BoardModel,
         on_pin_jump: Optional[Callable[[str, str], None]] = None,
     ):
-        super().__init__(parent, padding=6)
+        super().__init__(parent, padding=2)
         self.board = board
         self.on_pin_jump = on_pin_jump
         self.current_net: Optional[str] = None
@@ -433,11 +433,11 @@ class NetInfoPanel(ttk.Frame):
         self.tree.heading("layer", text="L")
         self.tree.heading("device", text="Device")
         self.tree.heading("shape", text="Shape")
-        self.tree.column("#0", width=80, stretch=False, anchor="w")
-        self.tree.column("pin", width=60, stretch=False)
-        self.tree.column("layer", width=30, stretch=False, anchor="center")
-        self.tree.column("device", width=120, stretch=True)
-        self.tree.column("shape", width=140, stretch=True)
+        self.tree.column("#0", width=58, stretch=False, anchor="w")
+        self.tree.column("pin", width=42, stretch=False)
+        self.tree.column("layer", width=24, stretch=False, anchor="center")
+        self.tree.column("device", width=72, stretch=True)
+        self.tree.column("shape", width=75, stretch=True)
         sb = ttk.Scrollbar(tree_frame, orient="vertical",
                            command=self.tree.yview)
         self.tree.config(yscrollcommand=sb.set)
@@ -446,7 +446,7 @@ class NetInfoPanel(ttk.Frame):
         self.tree.tag_configure("highlight",
                                 background="#ff7b9c", foreground="#ffffff",
                                 font=("Consolas", 9, "bold"))
-        self.tree.tag_configure("layer_top", foreground="#003a8c")
+        self.tree.tag_configure("layer_top", foreground="#222222")
         self.tree.tag_configure("layer_bottom", foreground="#8a2a22")
         self.tree.bind("<Button-1>", self._on_click)
         self._highlighted_pin_iid: Optional[str] = None

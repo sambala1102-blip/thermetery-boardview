@@ -67,25 +67,66 @@ except ImportError:
 
 # ----- Layer palette ------------------------------------------------------
 
+# ----- Colour theme ---------------------------------------------------------
+# Black canvas; everything on it is white, yellow or red (no blues, greens
+# or cyans). All canvas colours live here so the look can be changed in one
+# place. Roles: component outlines are white on both sides, a highlighted
+# component is filled yellow, the selected component is outlined red, and
+# pins that belong to the selected net light up yellow with a white ring.
+THEME_BG = "#000000"
+THEME_OUTLINE = "#ffffff"           # component outlines, TOP and BOTTOM
+THEME_HIGHLIGHT = "#ffe45b"         # highlighted component fill / net pins
+THEME_SELECTED = "#ff4040"          # selected component outline
+THEME_SELECTED_PIN = "#ff3b3b"
+THEME_GHOST = "#3d3d3d"             # components seen from an inner layer
+THEME_VIA = "#ff9a3c"
+THEME_LABEL_TOP = "#ffffff"
+THEME_LABEL_BOTTOM = "#ff9a8a"
+THEME_LABEL_HIGHLIGHT = "#ffffcc"
+THEME_LABEL_SELECTED = "#ffb0b0"
+THEME_PIN_NAME = "#ffb0b0"
+THEME_STATUS_TEXT = "#cccccc"
+
 # Per-layer colors used by both the CPU and GL trace renderers. Inner layers
 # come from a 6-entry palette cycled by the index in the layer name; the
-# outer copper keeps the long-standing TOP=blue / BOTTOM=red identity.
+# outer copper keeps a TOP=white / BOTTOM=red identity.
 # Each tuple is (bright, dim) — bright is for the highlighted-net overlay,
 # dim is for the all-traces background. The cross-layer highlight uses
 # the bright variant for the *currently-viewed* layer's TRACE_HIGHLIGHT
 # (yellow), and the bright palette color for off-current-layer segments
 # so it's still obvious which layer a stretch of trace is on.
 _LAYER_OUTER = {
-    "TOP":    ("#5b8fff", "#1c2c50"),
+    "TOP":    ("#ffffff", "#555555"),
     "BOTTOM": ("#ff6b5b", "#3a1c14"),
 }
+
+
+LABEL_MIN_PX = 8
+LABEL_MAX_PX = 30
+_LABEL_CHAR_W = 0.62      # average glyph width / font size (monospace-ish)
+
+
+def fit_label_font(text: str, box_w: float, box_h: float,
+                   min_px: int = LABEL_MIN_PX,
+                   max_px: int = LABEL_MAX_PX):
+    """Integer font size that lets ``text`` fit inside a component's
+    on-screen box, or ``None`` when it would be unreadable (< min_px) so
+    the caller hides the label. Pure function, no GUI dependency."""
+    if not text or box_w <= 0 or box_h <= 0:
+        return None
+    by_height = box_h * 0.62
+    by_width = (box_w * 0.92) / (len(text) * _LABEL_CHAR_W)
+    size = int(min(by_height, by_width, max_px))
+    return size if size >= min_px else None
+
+
 _LAYER_INNER_PALETTE = [
-    ("#5bff8f", "#1c5025"),  # green
-    ("#bf5bff", "#350c4d"),  # purple
-    ("#5bffe1", "#0c4d44"),  # cyan
-    ("#ffaa5b", "#4d2d10"),  # orange
-    ("#ff5bbf", "#4d0c35"),  # pink
-    ("#bfff5b", "#3a4d0c"),  # lime
+    ("#ffe45b", "#4d4418"),  # yellow
+    ("#ff9a3c", "#4d2d10"),  # orange
+    ("#ff6b8a", "#4d1c28"),  # rose
+    ("#e8d8a8", "#403a28"),  # sand
+    ("#ffc87a", "#4d3a20"),  # peach
+    ("#ff8a5b", "#4d2a1c"),  # coral
 ]
 
 
@@ -167,14 +208,14 @@ class CanvasCommon:
 
 
     DOT_RADIUS = 1.4
-    BG = "#0d1024"
-    TOP_COLOR = "#5b8fff"
-    BOTTOM_COLOR = "#ff6b5b"
-    HIGHLIGHT = "#ffe45b"
+    BG = THEME_BG
+    TOP_COLOR = THEME_OUTLINE
+    BOTTOM_COLOR = THEME_OUTLINE
+    HIGHLIGHT = THEME_HIGHLIGHT
     HIGHLIGHT_RING = "#ffffff"
-    SELECTED_OUTLINE = "#22ddee"
+    SELECTED_OUTLINE = THEME_SELECTED
     PIN_COLOR = "#ffff88"
-    SELECTED_PIN_COLOR = "#ff3399"
+    SELECTED_PIN_COLOR = THEME_SELECTED_PIN
     SELECTED_PIN_RING = "#ffffff"
     TRACE_HIGHLIGHT = "#ffff66"
     TRACE_DIMMED_ZOOM_THRESHOLD = 2.0
@@ -184,7 +225,7 @@ class CanvasCommon:
     # this stays unambiguously a via and not a trace or pad. Drawn only
     # at TRACE_DIMMED_ZOOM_THRESHOLD or higher — at low zoom the markers
     # would salt-and-pepper the board into noise.
-    VIA_COLOR = "#00ccff"
+    VIA_COLOR = THEME_VIA
     VIA_MARKER_R_PX = 3.5
     VIA_MARKER_THICKNESS_PX = 1.2
     # Click hit-test radius. A bit looser than the visual marker so the
@@ -197,7 +238,7 @@ class CanvasCommon:
     # render every component as a ghost in this colour for orientation —
     # so the user can see "the trace I'm looking at runs under the
     # CPU socket" without losing the layer they care about.
-    GHOST_OUTLINE = "#2a3052"
+    GHOST_OUTLINE = THEME_GHOST
     MIN_ZOOM = 0.4
     MAX_ZOOM = 60.0
     WHEEL_FACTOR = 1.15
@@ -699,6 +740,50 @@ class CanvasCommon:
     def toggle_show_all_pins(self) -> None:
         self.set_show_all_pins(not self.show_all_pins)
 
+
+    def _net_pin_points(self) -> Tuple[List[float], List[float]]:
+        """World coords of EVERY pin of the selected net on the layer in
+        view (no cap). Cached per (board, net, layer): a GND net with
+        thousands of pins is resolved once, then each frame only
+        projects/draws the cached arrays."""
+        net = self._selected_net
+        layer = self._view_layer
+        sigs = getattr(self.board, "signals", None)
+        if not net or not sigs or net not in sigs:
+            return [], []
+        key = (id(self.board), net, layer)
+        cache = getattr(self, "_net_pin_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1], cache[2]
+        comps = self.board.components
+        shapes = self.board.shapes
+        pin_maps: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        xs: List[float] = []
+        ys: List[float] = []
+        for refdes, pin_name in sigs[net]:
+            comp = comps.get(refdes)
+            if comp is None or comp.layer != layer:
+                continue
+            pm = pin_maps.get(comp.shape)
+            if pm is None:
+                shape = shapes.get(comp.shape)
+                pm = {}
+                if shape and shape.pins:
+                    for nm, dx, dy in shape.pins:
+                        pm.setdefault(nm, (dx, dy))
+                pin_maps[comp.shape] = pm
+            d = pm.get(pin_name)
+            if d is None:
+                continue
+            th = math.radians(comp.rotation)
+            ct, st = math.cos(th), math.sin(th)
+            xs.append(comp.x + d[0] * ct - d[1] * st)
+            ys.append(comp.y + d[0] * st + d[1] * ct)
+        self._net_pin_cache = (key, xs, ys)
+        return xs, ys
+
+    def _net_pin_radius_px(self) -> float:
+        return max(3.0, 2.0 * (self.zoom ** 0.25))
 
     def _ensure_pin_index(self) -> Dict[str, Dict[str, Any]]:
         """Per-layer index of every placed pin, built once per board.
@@ -1301,8 +1386,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         if net_name == self._selected_net:
             return
         self._selected_net = net_name
-        if self._show_traces:
-            self._redraw()
+        self._redraw()      # net pins light up even with Traces off
 
 
     def toggle_traces(self) -> None:
@@ -1354,6 +1438,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         self._selected_refdes = None
         self._selected_pin = None
         self._selected_net = None
+        self._net_pin_cache = None
         self._show_traces = False
         self._area_cache = {}
         self._sorted_components = []
@@ -1553,6 +1638,8 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             if self._all_pins_visible(w, h):
                 self._draw_all_pins(w, h)
 
+            self._draw_net_pins(w, h)
+
             if self._selected_refdes:
                 c = self.board.components.get(self._selected_refdes)
                 if c and c.layer == self._view_layer:
@@ -1603,7 +1690,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                   f"zoom {zoom_pct}%  •  drag to pan, wheel to zoom, click an IC, "
                   "click a pin while selected, L=cycle layer, Home=reset"
                   + hint_extra),
-            anchor="nw", fill="#aaaadd", font=("Segoe UI", 8),
+            anchor="nw", fill=THEME_STATUS_TEXT, font=("Segoe UI", 8),
         )
 
         # Measurement overlay sits on top of components and traces. Drawing
@@ -1615,7 +1702,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
     def _draw_measurement_overlay(self, w: int, h: int) -> None:
         """Render the in-progress / completed measurement: endpoint dots,
         a connecting line, and a distance label at the line midpoint."""
-        MEAS_COLOR = "#ffd24d"          # warm yellow, distinct from select cyan
+        MEAS_COLOR = "#ffd24d"          # warm yellow, distinct from the red selection
         MEAS_OUTLINE = "#000000"
         DOT_R = 4
 
@@ -1708,14 +1795,14 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             label, label_color = False, ""
         elif mode == "highlight":
             fill, outline, outline_width = self.HIGHLIGHT, self.HIGHLIGHT_RING, 2.0
-            label, label_color = True, "#ffffcc"
+            label, label_color = True, THEME_LABEL_HIGHLIGHT
         elif mode == "selected":
             # No body fill — outline + label is the indicator. Lets the
             # trace overlay below stay visible through the chip body.
             # Step-highlighted chips keep their yellow fill.
             fill = self.HIGHLIGHT if c.refdes in self._highlight else ""
             outline, outline_width = self.SELECTED_OUTLINE, 3.0
-            label, label_color = True, "#aaffff"
+            label, label_color = True, THEME_LABEL_SELECTED
         else:
             return
 
@@ -1731,8 +1818,9 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                 # Auto-label big chips (>= 18 px on screen) even in normal
                 # mode so sockets, BGAs, M.2/PCIe slots are findable at
                 # any zoom.
-                auto_label = (mode == "normal" and not label
-                              and max(poly_w, poly_h) >= 18)
+                auto_size = (fit_label_font(c.refdes, poly_w, poly_h)
+                             if mode == "normal" else None)
+                auto_label = auto_size is not None
                 if mode == "normal" and max(poly_w, poly_h) >= 18:
                     # Slightly thicker outline so big chips stand out from
                     # the dot soup.
@@ -1742,10 +1830,10 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                 )
                 if label or auto_label:
                     text_color = (label_color if label_color
-                                  else "#9fb6ff" if c.layer == "TOP"
-                                  else "#ffaa9f")
-                    font_size = 9 if label else max(8, min(11,
-                                                            int(min(poly_w, poly_h) / 12)))
+                                  else THEME_LABEL_TOP if c.layer == "TOP"
+                                  else THEME_LABEL_BOTTOM)
+                    # Tk: negative size = pixels (fit_label_font is in px).
+                    font_size = 9 if label else -auto_size
                     self.create_text(
                         (x0p + x1p) / 2, (y0p + y1p) / 2,
                         text=c.refdes, anchor="center",
@@ -2103,6 +2191,23 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     )
 
 
+    def _draw_net_pins(self, w: int, h: int) -> None:
+        """Light up every pin of the selected net (yellow dot, white
+        ring), regardless of count."""
+        xs, ys = self._net_pin_points()
+        if not xs:
+            return
+        r = self._net_pin_radius_px()
+        project = self._project
+        oval = self.create_oval
+        for x, y in zip(xs, ys):
+            sx, sy = project(x, y, w, h)
+            if sx < -r or sx > w + r or sy < -r or sy > h + r:
+                continue
+            oval(sx - r, sy - r, sx + r, sy + r,
+                 fill=THEME_HIGHLIGHT, outline="#ffffff", width=1)
+
+
     def _draw_all_pins(self, w: int, h: int) -> None:
         """All-pins overlay (tk items). Components are culled by their
         cached world AABB against the viewport and by `_comp_pins_shown`
@@ -2168,7 +2273,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                 )
                 self.create_text(
                     sx + sel_pin_r + 4, sy, text=pin_name, anchor="w",
-                    fill="#ffaadd", font=("Consolas", 10, "bold"),
+                    fill=THEME_PIN_NAME, font=("Consolas", 10, "bold"),
                 )
             else:
                 self.create_oval(
@@ -2402,8 +2507,7 @@ if _GL_AVAILABLE:
             if net_name == self._selected_net:
                 return
             self._selected_net = net_name
-            if self._show_traces:
-                self._schedule_redraw()
+            self._schedule_redraw()     # net pins light up even with Traces off
 
 
         def toggle_traces(self) -> None:
@@ -2439,6 +2543,7 @@ if _GL_AVAILABLE:
             self._selected_refdes = None
             self._selected_pin = None
             self._selected_net = None
+            self._net_pin_cache = None
             self._show_traces = False
             self._area_cache = {}
             self._sorted_components = []
@@ -2869,6 +2974,8 @@ if _GL_AVAILABLE:
             if self._all_pins_visible(w, h):
                 self._draw_all_pins_gl(canvas, w, h)
 
+            self._draw_net_pins_gl(canvas, w, h)
+
             if self._selected_refdes:
                 c = self.board.components.get(self._selected_refdes)
                 if c and c.layer == self._view_layer:
@@ -3006,10 +3113,10 @@ if _GL_AVAILABLE:
             highlight_fill = self._hex_to_skia(self.HIGHLIGHT)
             highlight_ring = self._hex_to_skia(self.HIGHLIGHT_RING)
             sel_outline = self._hex_to_skia(self.SELECTED_OUTLINE)
-            label_top_fixed = self._hex_to_skia("#9fb6ff")
-            label_bot_fixed = self._hex_to_skia("#ffaa9f")
-            label_highlight_color = self._hex_to_skia("#ffffcc")
-            label_selected_color = self._hex_to_skia("#aaffff")
+            label_top_fixed = self._hex_to_skia(THEME_LABEL_TOP)
+            label_bot_fixed = self._hex_to_skia(THEME_LABEL_BOTTOM)
+            label_highlight_color = self._hex_to_skia(THEME_LABEL_HIGHLIGHT)
+            label_selected_color = self._hex_to_skia(THEME_LABEL_SELECTED)
 
             stroke_paint = _skia.Paint()
             stroke_paint.setStyle(_skia.Paint.Style.kStroke_Style)
@@ -3143,10 +3250,9 @@ if _GL_AVAILABLE:
                     & ((poly_w_arr >= 3) | (poly_h_arr >= 3))
                 )
                 dot_only = onscreen & ~draw_poly
-                big_mask = (
-                    draw_poly
-                    & (_np.maximum(poly_w_arr, poly_h_arr) >= 18)
-                )
+                # Cheap numpy pre-filter: smallest possible label is
+                # LABEL_MIN_PX tall, so skip boxes that cannot fit one.
+                big_mask = draw_poly & (poly_h_arr >= LABEL_MIN_PX / 0.62)
 
                 idx_list = idx.tolist()
                 if big_mask.any():
@@ -3160,7 +3266,10 @@ if _GL_AVAILABLE:
                     for j in big_idx:
                         poly_w_v = pw_l[j]
                         poly_h_v = ph_l[j]
-                        fs = max(8.0, min(11.0, min(poly_w_v, poly_h_v) / 12.0))
+                        fs = fit_label_font(refdes_list[idx_list[j]],
+                                            poly_w_v, poly_h_v)
+                        if fs is None:
+                            continue
                         big_chip_labels.append((
                             refdes_list[idx_list[j]],
                             (pmin_x_l[j] + pmax_x_l[j]) / 2,
@@ -3286,8 +3395,9 @@ if _GL_AVAILABLE:
                 poly_w = x1p - x0p
                 poly_h = y1p - y0p
                 if poly_w >= 3 or poly_h >= 3:
-                    auto_label = (mode == "normal" and not want_label
-                                  and max(poly_w, poly_h) >= 18)
+                    auto_size = (fit_label_font(c.refdes, poly_w, poly_h)
+                                 if mode == "normal" else None)
+                    auto_label = auto_size is not None
                     if mode == "normal" and max(poly_w, poly_h) >= 18:
                         outline_width = 2.0
                     path = _skia.Path()
@@ -3306,12 +3416,10 @@ if _GL_AVAILABLE:
                         if want_label:
                             text_color = label_color
                         else:
-                            text_color = (self._hex_to_skia("#9fb6ff")
+                            text_color = (self._hex_to_skia(THEME_LABEL_TOP)
                                           if c.layer == "TOP"
-                                          else self._hex_to_skia("#ffaa9f"))
-                        font_size = 9.0 if want_label else max(
-                            8.0, min(11.0, min(poly_w, poly_h) / 12.0),
-                        )
+                                          else self._hex_to_skia(THEME_LABEL_BOTTOM))
+                        font_size = 9.0 if want_label else float(auto_size)
                         font = self._font_label
                         if abs(font.getSize() - font_size) > 0.5:
                             font = _skia.Font(self._typeface, font_size)
@@ -3360,6 +3468,42 @@ if _GL_AVAILABLE:
             canvas.drawTextBlob(
                 blob, cx - width / 2, baseline, paint,
             )
+
+
+        def _draw_net_pins_gl(self, canvas, w: int, h: int) -> None:
+            """Every pin of the selected net in two drawPoints calls
+            (white ring under, yellow dot over): O(1) Skia calls however
+            many pins the net has."""
+            if self._view_layer not in ("TOP", "BOTTOM"):
+                return
+            xs, ys = self._net_pin_points()
+            if not xs:
+                return
+            (_, _, _, _, _, _, _, _, base_scale, _, _, _, _,
+             zoom, _, _) = self._frame_proj
+            eff = base_scale * zoom
+            if eff <= 1e-9:
+                return
+            cache = getattr(self, "_net_pin_gl_cache", None)
+            if cache is None or cache[0] is not self._net_pin_cache:
+                pts = [_skia.Point(x, -y) for x, y in zip(xs, ys)]
+                cache = (self._net_pin_cache, pts)
+                self._net_pin_gl_cache = cache
+            pts = cache[1]
+            r = self._net_pin_radius_px()
+            canvas.save()
+            canvas.concat(self._world_to_screen_matrix())
+            for color, width_px in (("#ffffff", 2.0 * (r + 1.2)),
+                                    (THEME_HIGHLIGHT, 2.0 * r)):
+                paint = _skia.Paint()
+                paint.setAntiAlias(True)
+                paint.setColor(self._hex_to_skia(color))
+                paint.setStyle(_skia.Paint.Style.kStroke_Style)
+                paint.setStrokeCap(_skia.Paint.Cap.kRound_Cap)
+                paint.setStrokeWidth(width_px / eff)
+                canvas.drawPoints(
+                    _skia.Canvas.PointMode.kPoints_PointMode, pts, paint)
+            canvas.restore()
 
 
         def _draw_all_pins_gl(self, canvas, w: int, h: int) -> None:
@@ -3439,7 +3583,7 @@ if _GL_AVAILABLE:
 
             label_paint = _skia.Paint()
             label_paint.setAntiAlias(True)
-            label_paint.setColor(self._hex_to_skia("#ffaadd"))
+            label_paint.setColor(self._hex_to_skia(THEME_PIN_NAME))
 
             for pin_name, dx, dy in shape.pins:
                 wx = c.x + dx * ct - dy * st
@@ -4131,7 +4275,7 @@ if _GL_AVAILABLE:
             )
             paint = _skia.Paint()
             paint.setAntiAlias(True)
-            paint.setColor(self._hex_to_skia("#aaaadd"))
+            paint.setColor(self._hex_to_skia(THEME_STATUS_TEXT))
             font = self._font_label  # 9pt — matches tk.Canvas size 8/9
             blob = _skia.TextBlob.MakeFromString(status, font)
             # Tk anchor=nw → baseline ≈ asc + offset

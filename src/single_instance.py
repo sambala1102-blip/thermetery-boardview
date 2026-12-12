@@ -44,6 +44,8 @@ _PROTOCOL = 1
 _MAX_MESSAGE_BYTES = 64 * 1024
 _MAX_PATHS = 64
 _ACK = b"ok"
+# Private wake-up token for close(); see SingleInstance.close().
+_STOP = b"__thermetery_boardviewer_stop__"
 
 
 def enabled() -> bool:
@@ -200,8 +202,13 @@ class SingleInstance:
             try:
                 with conn:
                     if conn.poll(5.0):
-                        paths = decode_message(
-                            conn.recv_bytes(_MAX_MESSAGE_BYTES))
+                        data = conn.recv_bytes(_MAX_MESSAGE_BYTES)
+                        # The wake-up token only counts while we are really
+                        # closing; otherwise it is treated like any other
+                        # malformed message (no ack, never queued).
+                        if data == _STOP and self._closed.is_set():
+                            return
+                        paths = decode_message(data)
                         if paths is not None:
                             self._queue.put(paths)
                             conn.send_bytes(_ACK)
@@ -223,11 +230,38 @@ class SingleInstance:
         return merged if got else None
 
     def close(self) -> None:
-        """Stop listening (idempotent). Called first thing when the viewer
-        shuts down so a launch that happens during exit becomes the new
-        primary instead of handing its file to a window that is closing."""
+        """Stop listening and release the endpoint (idempotent). Called
+        first thing when the viewer shuts down so a launch that happens
+        during exit becomes the new primary instead of handing its file to
+        a window that is closing.
+
+        On Windows, closing a named-pipe listener from another thread does
+        not reliably interrupt a pending accept(), so a thread that is
+        still blocked there would keep the pipe name alive. We therefore
+        connect to our own endpoint and send a private stop token to wake
+        the accept loop, then wait briefly for the thread to leave before
+        closing the listener."""
         self._closed.set()
         listener, self._listener = self._listener, None
+        thread = self._thread
+
+        waker = None
+        if listener is not None and thread is not None and thread.is_alive():
+            def _wake() -> None:
+                try:
+                    with Client(self.address, family=self.family,
+                                authkey=self.authkey) as conn:
+                        conn.send_bytes(_STOP)
+                except (OSError, EOFError, AuthenticationError):
+                    pass
+            # Daemon thread: a busy/stalled serve loop can never block
+            # shutdown on this connect.
+            waker = threading.Thread(target=_wake, daemon=True)
+            waker.start()
+            waker.join(timeout=1.0)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+
         if listener is not None:
             try:
                 listener.close()

@@ -107,6 +107,31 @@ def _clear_recent_persisted() -> None:
     _save_config(config)
 
 
+INFO_PANEL_DEFAULT_W = 270
+INFO_PANEL_MIN_W = 180
+
+
+def clamp_info_panel_width(width: Any, total: int) -> int:
+    """Width (px) for the right-hand Component/Net panel: the saved
+    value (or the 270 px default), kept inside [180, 60% of window]."""
+    try:
+        w = int(width)
+    except (TypeError, ValueError):
+        w = INFO_PANEL_DEFAULT_W
+    hi = max(INFO_PANEL_MIN_W, int(total * 0.6)) if total > 0 else w
+    return max(INFO_PANEL_MIN_W, min(w, hi))
+
+
+def _load_info_panel_width() -> int:
+    return _load_config().get("info_panel_width", INFO_PANEL_DEFAULT_W)
+
+
+def _remember_info_panel_width(px: int) -> None:
+    config = _load_config()
+    config["info_panel_width"] = int(px)
+    _save_config(config)
+
+
 def _load_show_all_pins() -> bool:
     """Persisted "Always show pads" toggle (config key `show_all_pins`).
     Default off."""
@@ -312,12 +337,20 @@ class BoardTab(ttk.Frame):
         )
         self.status.pack(fill="x", side="bottom")
 
-        # Main paned layout: left = info tabs, right = board canvas
+        # Main paned layout: left = board canvas, right = info tabs
+        # (Component / Net). The canvas takes all extra space; the info
+        # panel keeps the width the user dragged it to.
         paned = ttk.Panedwindow(self, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=4, pady=4)
+        self._paned = paned
+
+        canvas_frame = ttk.Frame(paned)
+        paned.add(canvas_frame, weight=1)
+        self.canvas = make_board_canvas(canvas_frame, self.board)
+        self.canvas.pack(fill="both", expand=True)
 
         info_frame = ttk.Frame(paned)
-        paned.add(info_frame, weight=1)
+        paned.add(info_frame, weight=0)
         self.info_tabs = ttk.Notebook(info_frame)
         self.info_tabs.pack(fill="both", expand=True)
 
@@ -333,11 +366,39 @@ class BoardTab(ttk.Frame):
         )
         self.info_tabs.add(self.net_panel, text="Net")
 
-        canvas_frame = ttk.Frame(paned)
-        paned.add(canvas_frame, weight=4)
-        self.canvas = make_board_canvas(canvas_frame, self.board)
-        self.canvas.pack(fill="both", expand=True)
+        self._info_w = _load_info_panel_width()
+        self._sash_placed = False
+        paned.bind("<Configure>", self._place_sash, add="+")
+        paned.bind("<ButtonRelease-1>", self._save_sash, add="+")
         self.canvas.set_traces_change_callback(self._on_traces_change)
+
+    def _place_sash(self, _event=None) -> None:
+        """Put the sash so the info panel has its saved width. Runs on
+        <Configure> until the paned window has a real width."""
+        if self._sash_placed:
+            return
+        total = self._paned.winfo_width()
+        if total < 200 or not self._paned.winfo_ismapped():
+            return
+        self._sash_placed = True
+        width = clamp_info_panel_width(self._info_w, total)
+        try:
+            self._paned.sashpos(0, total - width)
+        except tk.TclError:
+            self._sash_placed = False
+
+    def _save_sash(self, _event=None) -> None:
+        if not self._sash_placed:
+            return
+        try:
+            total = self._paned.winfo_width()
+            width = clamp_info_panel_width(total - self._paned.sashpos(0),
+                                           total)
+        except tk.TclError:
+            return
+        if width != self._info_w:
+            self._info_w = width
+            _remember_info_panel_width(width)
 
     # ----- search callbacks -------------------------------------------------
 
