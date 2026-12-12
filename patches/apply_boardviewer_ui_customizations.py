@@ -162,8 +162,8 @@ viewer = layout_pattern.sub(new_layout, viewer)
 panels = panels.replace('super().__init__(parent, padding=6)',
                         'super().__init__(parent, padding=3)')
 panels, pin_height_count = re.subn(
-    r'(columns=\\("net",\\), show="tree headings", height=)\\d+',
-    r'\\g<1>8',
+    r'(columns=[(]"net",[)], show="tree headings", height=)[0-9]+',
+    lambda match: match.group(1) + "8",
     panels,
 )
 if pin_height_count != 1:
