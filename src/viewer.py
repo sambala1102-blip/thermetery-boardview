@@ -607,8 +607,12 @@ class BoardTab(ttk.Frame):
 
     # ----- Mirror ------------------------------------------------------------
 
+    def _rotate_cw(self) -> None:
+        """R key: rotate the view 90 degrees clockwise."""
+        self.canvas.rotate(-1)
+
     def _toggle_mirror(self) -> None:
-        """X key / toolbar button / View menu: flip the view left-right."""
+        """M key / toolbar button / View menu: flip the view left-right."""
         self.canvas.toggle_mirror_x()
         self._sync_mirror_widgets()
         self._update_status()
@@ -735,9 +739,10 @@ class ViewerApp(tk.Tk):
         for keys, action in (
             (("l", "L"), BoardTab._toggle_layer),
             (("t", "T"), BoardTab._toggle_traces),
-            (("m", "M"), BoardTab._toggle_measure),
+            (("d", "D"), BoardTab._toggle_measure),
             (("p", "P"), BoardTab._toggle_show_all_pins),
-            (("x", "X"), BoardTab._toggle_mirror),
+            (("m", "M"), BoardTab._toggle_mirror),
+            (("r", "R"), BoardTab._rotate_cw),
             (("<Escape>",), BoardTab._on_escape),
         ):
             for key in keys:
@@ -1142,14 +1147,14 @@ class ViewerApp(tk.Tk):
         # `BoardTab._sync_mirror_widgets`, which `_sync_layer_widgets`
         # calls on every layer change.
         view_menu.add_checkbutton(
-            label="Mirror view", accelerator="X",
+            label="Mirror view", accelerator="M",
             variable=self._mirror_var,
             command=lambda: self._on_tab(BoardTab._toggle_mirror))
         view_menu.add_command(
             label="Rotate 90°  CCW",
             command=lambda: self._on_tab(lambda t: t.canvas.rotate(1)))
         view_menu.add_command(
-            label="Rotate 90°  CW",
+            label="Rotate 90°  CW", accelerator="R",
             command=lambda: self._on_tab(lambda t: t.canvas.rotate(-1)))
         menubar.add_cascade(label="View", menu=view_menu)
 

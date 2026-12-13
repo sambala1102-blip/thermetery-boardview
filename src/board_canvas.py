@@ -80,8 +80,8 @@ THEME_SELECTED = "#ff4040"          # selected component outline
 THEME_SELECTED_PIN = "#ff3b3b"
 THEME_GHOST = "#3d3d3d"             # components seen from an inner layer
 THEME_VIA = "#ff9a3c"
-THEME_LABEL_TOP = "#ffffff"
-THEME_LABEL_BOTTOM = "#ffffff"
+THEME_LABEL_TOP = "#8c8c8c"
+THEME_LABEL_BOTTOM = "#8c8c8c"
 THEME_LABEL_HIGHLIGHT = "#ffffcc"
 THEME_LABEL_SELECTED = "#ffffff"
 THEME_PIN_NAME = "#ffffff"
@@ -273,7 +273,7 @@ class CanvasCommon:
     # so a pad can be picked with a single click instead of component-
     # then-pin. Slightly dimmer than the selected component's pins so
     # those still read as the active set.
-    ALL_PINS_COLOR = "#c9c96e"
+    ALL_PINS_COLOR = "#d0d0d0"
     # Zoom gate: skip the overlay while the layer's median pin pitch is
     # under this many screen px — the dots would be an unreadable smear
     # (and, on the tk tier, tens of thousands of canvas items). The same
@@ -449,13 +449,13 @@ class CanvasCommon:
 
 
     def _apply_view_transform(self, x: float, y: float) -> Tuple[float, float]:
-        """World → rotated/mirrored world coords. Layer flip and user mirror
-        are XORed (a board flipped to BOTTOM and then user-mirrored is back to
-        un-mirrored). Rotation is screen-CCW for positive quadrants."""
+        """World → rotated/mirrored world coords. Mirror is the user's toggle
+        only and does not change with the layer. Rotation is screen-CCW for
+        positive quadrants."""
         x0, y0, x1, y1 = self.bounds
         cx_w = (x0 + x1) / 2
         cy_w = (y0 + y1) / 2
-        if (self._view_layer == "BOTTOM") ^ self._mirror_x:
+        if self._mirror_x:
             x = x0 + x1 - x
         q = self._rotation_quadrant % 4
         if q == 0:
@@ -483,7 +483,7 @@ class CanvasCommon:
         else:
             x = cx_w + (ry - cy_w)
             y = cy_w - (rx - cx_w)
-        if (self._view_layer == "BOTTOM") ^ self._mirror_x:
+        if self._mirror_x:
             x = x0 + x1 - x
         return (x, y)
 
@@ -497,11 +497,10 @@ class CanvasCommon:
 
     @property
     def is_mirrored(self) -> bool:
-        """True when the board is currently drawn left-right mirrored.
-        BOTTOM mirrors automatically (as if the board were flipped over)
-        and the user's Mirror toggle XORs with that, so BOTTOM + Mirror is
-        drawn un-mirrored again. Same rule as `_apply_view_transform`."""
-        return (self._view_layer == "BOTTOM") ^ self._mirror_x
+        """True when the board is drawn left-right mirrored. This is just
+        the user's Mirror toggle: it stays the same when switching between
+        TOP and BOTTOM (no automatic flip for BOTTOM)."""
+        return self._mirror_x
 
 
     def set_mirror_x(self, on: bool) -> None:
@@ -515,15 +514,22 @@ class CanvasCommon:
         self.set_mirror_x(not self._mirror_x)
 
 
+    def _measure_status_text(self) -> str:
+        d = self.measurement_distance_units()
+        d_prev = self.measurement_distance_preview_units()
+        if d is not None:
+            readout = f"measured: {self._format_distance(d)}"
+        elif d_prev is not None:
+            readout = (f"preview: {self._format_distance(d_prev)} "
+                       "(click for 2nd pt)")
+        else:
+            readout = "click first point"
+        return f"Measure  •  {readout}  •  Esc clears  •  D exits"
+
+
     def _layer_indicator(self) -> str:
-        """Canvas status-line text for the viewed layer, saying whether the
-        view is currently mirrored (inner layers are handled by the callers
-        because they also report ghost-component counts)."""
         mirrored = self.is_mirrored
-        if self._view_layer == "TOP":
-            return "TOP (mirrored)" if mirrored else "TOP (looking down)"
-        return ("BOTTOM (mirrored, as if board flipped)" if mirrored
-                else "BOTTOM (not mirrored)")
+        return f"{self._view_layer}{' (mirrored)' if mirrored else ''}"
 
 
     def rotate(self, steps: int) -> None:
@@ -1757,52 +1763,11 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     self._draw_one(c, w, h, dot_r, mode="selected")
                     self._draw_pins(c, w, h)
 
-        zoom_pct = int(self.zoom * 100)
-        if is_inner:
-            n_layer = len(self.board.components)
-            layer_indicator = (
-                f"{self._view_layer} (inner copper, ghost components"
-                f"{', mirrored' if self.is_mirrored else ''})"
+        if self._measure_mode:
+            self.create_text(
+                8, 8, text=self._measure_status_text(),
+                anchor="nw", fill=THEME_STATUS_TEXT, font=("Segoe UI", 9),
             )
-        else:
-            # Lazily fill the per-layer count cache. Cached forever
-            # within a single board (components don't change layer at
-            # runtime). Cleared in set_board.
-            n_layer = self._comp_count_by_layer.get(self._view_layer)
-            if n_layer is None:
-                n_layer = sum(1 for c in self.board.components.values()
-                              if c.layer == self._view_layer)
-                self._comp_count_by_layer[self._view_layer] = n_layer
-            layer_indicator = self._layer_indicator()
-        if not self._measure_mode:
-            hint_extra = "  •  M=measure"
-        else:
-            d = self.measurement_distance_units()
-            d_prev = self.measurement_distance_preview_units()
-            if d is not None:
-                readout = f"  •  measured: {self._format_distance(d)}"
-            elif d_prev is not None:
-                readout = (
-                    f"  •  preview: {self._format_distance(d_prev)} "
-                    "(click for 2nd pt)")
-            else:
-                readout = "  •  click first point"
-            hint_extra = (
-                "  •  measure mode" + readout
-                + "  •  Esc to clear  •  M to exit"
-            )
-        hint_extra += self._all_pins_hint(w, h)
-        comp_label = ("ghost components"
-                      if is_inner
-                      else "components on this layer")
-        self.create_text(
-            8, 8,
-            text=(f"{layer_indicator}  •  {n_layer} {comp_label}  •  "
-                  f"zoom {zoom_pct}%  •  drag to pan, wheel to zoom, click an IC, "
-                  "click a pin while selected, L=cycle layer, Home=reset"
-                  + hint_extra),
-            anchor="nw", fill=THEME_STATUS_TEXT, font=("Segoe UI", 8),
-        )
 
         # Measurement overlay sits on top of components and traces. Drawing
         # here (last in _redraw) keeps it on top after the canvas redraws.
@@ -3152,7 +3117,7 @@ if _GL_AVAILABLE:
             x0, y0, x1, y1 = self.bounds
             cx_w = (x0 + x1) / 2
             cy_w = (y0 + y1) / 2
-            mirror = (self._view_layer == "BOTTOM") ^ self._mirror_x
+            mirror = self._mirror_x
             quad = self._rotation_quadrant % 4
             rx0_, ry0_, rx1_, ry1_ = self._render_bounds()
             bw = max(rx1_ - rx0_, 1.0)
@@ -4469,58 +4434,15 @@ if _GL_AVAILABLE:
 
 
         def _draw_status_text(self, canvas, w: int, h: int) -> None:
-            zoom_pct = int(self.zoom * 100)
-            view_is_inner = self._view_layer not in ("TOP", "BOTTOM")
-            if view_is_inner:
-                n_layer = len(self.board.components)
-                layer_indicator = (
-                    f"{self._view_layer} (inner copper, ghost components"
-                    f"{', mirrored' if self.is_mirrored else ''})"
-                )
-                comp_label = "ghost components"
-            else:
-                # Lazily fill the per-layer count cache. See the matching
-                # block in BoardCanvasCPU._redraw for the rationale.
-                n_layer = self._comp_count_by_layer.get(self._view_layer)
-                if n_layer is None:
-                    n_layer = sum(
-                        1 for c in self.board.components.values()
-                        if c.layer == self._view_layer
-                    )
-                    self._comp_count_by_layer[self._view_layer] = n_layer
-                layer_indicator = self._layer_indicator()
-                comp_label = "components on this layer"
+            """Only the measurement readout; no command-hint line."""
             if not self._measure_mode:
-                hint_extra = "  •  M=measure"
-            else:
-                d = self.measurement_distance_units()
-                d_prev = self.measurement_distance_preview_units()
-                if d is not None:
-                    readout = f"  •  measured: {self._format_distance(d)}"
-                elif d_prev is not None:
-                    readout = (
-                        f"  •  preview: {self._format_distance(d_prev)} "
-                        "(click for 2nd pt)"
-                    )
-                else:
-                    readout = "  •  click first point"
-                hint_extra = (
-                    "  •  measure mode" + readout
-                    + "  •  Esc clears  •  M exits"
-                )
-            hint_extra += self._all_pins_hint(w, h)
-            status = (
-                f"{layer_indicator}  •  {n_layer} {comp_label}"
-                f"  •  zoom {zoom_pct}%  •  drag to pan, wheel to zoom, "
-                "click an IC, click a pin while selected, L=cycle layer, "
-                "Home=reset" + hint_extra
-            )
+                return
             paint = _skia.Paint()
             paint.setAntiAlias(True)
             paint.setColor(self._hex_to_skia(THEME_STATUS_TEXT))
-            font = self._font_label  # 9pt — matches tk.Canvas size 8/9
-            blob = _skia.TextBlob.MakeFromString(status, font)
-            # Tk anchor=nw → baseline ≈ asc + offset
+            font = self._font_label
+            blob = _skia.TextBlob.MakeFromString(
+                self._measure_status_text(), font)
             metrics = font.getMetrics()
             canvas.drawTextBlob(blob, 8, 8 - metrics.fAscent, paint)
 
