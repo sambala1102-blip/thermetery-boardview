@@ -1,0 +1,61 @@
+name: Build Windows (auto)
+
+# Tự động build mỗi khi có code mới được đẩy lên nhánh này,
+# hoặc bấm tay: Actions > Build Windows (auto) > Run workflow.
+on:
+  push:
+    branches:
+      - feature/multi-tab-viewer
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-auto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x64:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+      VERSION: "1.4.0"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          architecture: x64
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build (chạy luôn bộ test)
+        run: |
+          $env:BOARDVIEWER_BUILD_PYTHON = (Get-Command python.exe).Source
+          & .\packaging\build_windows.ps1 `
+            -Version $env:VERSION `
+            -OutputDir (Join-Path $env:GITHUB_WORKSPACE "release") `
+            -Clean
+
+      - name: Upload bản build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThermeteryBoardviewer-MultiTab-windows-x64
+          path: |
+            release/*.exe
+            release/*.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
