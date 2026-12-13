@@ -773,11 +773,13 @@ class CanvasCommon:
         cache = getattr(self, "_net_pin_cache", None)
         if cache is not None and cache[0] == key:
             return cache[1], cache[2]
+
         comps = self.board.components
         shapes = self.board.shapes
         pin_maps: Dict[str, Dict[str, Tuple[float, float]]] = {}
         xs: List[float] = []
         ys: List[float] = []
+        by_shape: Dict[str, Tuple[Optional[float], List[float], List[float]]] = {}
         for refdes, pin_name in sigs[net]:
             comp = comps.get(refdes)
             if comp is None or comp.layer != layer:
@@ -795,10 +797,28 @@ class CanvasCommon:
                 continue
             th = math.radians(comp.rotation)
             ct, st = math.cos(th), math.sin(th)
-            xs.append(comp.x + d[0] * ct - d[1] * st)
-            ys.append(comp.y + d[0] * st + d[1] * ct)
-        self._net_pin_cache = (key, xs, ys)
+            wx = comp.x + d[0] * ct - d[1] * st
+            wy = comp.y + d[0] * st + d[1] * ct
+            xs.append(wx)
+            ys.append(wy)
+            g = by_shape.get(comp.shape)
+            if g is None:
+                shp = shapes.get(comp.shape)
+                g = (self._pad_pitch(shp) if shp else None, [], [])
+                by_shape[comp.shape] = g
+            g[1].append(wx)
+            g[2].append(wy)
+        groups = list(by_shape.values())
+        self._net_pin_cache = (key, xs, ys, groups)
         return xs, ys
+
+    def _net_pin_groups(self) -> List[Tuple[Optional[float], List[float], List[float]]]:
+        """The selected net's pins grouped by footprint:
+        [(pad_pitch, xs, ys)], so each footprint's dots can use its own
+        pad size."""
+        self._net_pin_points()
+        cache = getattr(self, "_net_pin_cache", None)
+        return cache[3] if cache else []
 
     def _net_components(self) -> List[Component]:
         """Components of the selected net that sit on the layer in view
@@ -837,8 +857,14 @@ class CanvasCommon:
                 continue
             yield poly
 
-    def _net_pin_radius_px(self) -> float:
-        return max(3.0, 2.0 * (self.zoom ** 0.25))
+    NET_PIN_COLOR = "#fff000"
+    NET_COMP_COLOR = "#ffe800"
+
+    def _net_pin_radius_px(self, pad_pitch, ppu: float) -> float:
+        """Radius of a lit net pin: ~85% of that footprint's pad, never
+        below 3 px so it stays visible zoomed out."""
+        pad = self._pad_radius_px(pad_pitch, ppu, 0.0, self.PAD_PITCH_FRAC_ALL)
+        return max(3.0, 0.85 * pad)
 
     def _ensure_pin_index(self) -> Dict[str, Dict[str, Any]]:
         """Per-layer index of every placed pin, built once per board.
@@ -880,6 +906,7 @@ class CanvasCommon:
             group = entry["groups"].get(c.shape)
             if group is None:
                 group = {"pitch": pitch, "n": len(shape.pins),
+                         "pad_pitch": self._pad_pitch(shape),
                          "xs": [], "ys": []}
                 entry["groups"][c.shape] = group
             theta = math.radians(c.rotation)
@@ -1000,6 +1027,30 @@ class CanvasCommon:
     PAD_RING_MIN_R = 3.0     # pad radius (px) from which it is a hollow ring
     PAD_NAME_MIN_R = 7.0     # ... and from which the pin name is shown
     PAD_RING_COLOR = "#d0d0d0"
+
+    def _pad_pitch(self, shape) -> Optional[float]:
+        """Pitch used to size pads: the pin pitch, but never more than
+        the footprint body's short side, so the two pads of a resistor
+        or capacitor stay inside its (padded) outline like the old
+        viewer instead of spilling over its ends."""
+        cached = getattr(shape, "_pad_pitch_cache", None)
+        if cached is not None:
+            return cached[0]
+        pitch = shape_pin_pitch(shape)
+        out = pitch
+        if pitch:
+            try:
+                x0, y0, x1, y1 = shape_outline_bbox(shape, self.units_per_mm())
+                short = min(x1 - x0, y1 - y0)
+                if short > 0:
+                    out = min(pitch, 0.97 * short)
+            except Exception:
+                out = pitch
+        try:
+            shape._pad_pitch_cache = (out,)
+        except (AttributeError, TypeError):
+            pass
+        return out
 
     @staticmethod
     def _pad_radius_px(pitch, ppu: float, floor: float,
@@ -2256,29 +2307,31 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
 
 
     def _draw_net_comps(self, w: int, h: int) -> None:
-        """Light up every component that has a pin on the selected net:
-        translucent-looking yellow body (stipple) + bright outline."""
+        """Every component with a pin on the selected net gets a yellow
+        outline (no fill), like the old viewer."""
         for poly in self._net_visible_polys(w, h):
             flat = [v for pt in poly for v in pt]
-            self.create_polygon(*flat, fill=THEME_HIGHLIGHT, outline="#ffffff",
-                                width=2, stipple="gray50")
+            self.create_polygon(*flat, fill="", outline=self.NET_COMP_COLOR,
+                                width=2)
 
 
     def _draw_net_pins(self, w: int, h: int) -> None:
-        """Light up every pin of the selected net (yellow dot, white
-        ring), regardless of count."""
-        xs, ys = self._net_pin_points()
-        if not xs:
+        """Solid yellow dot on every pin of the selected net (any count),
+        sized to its footprint's pad."""
+        groups = self._net_pin_groups()
+        if not groups:
             return
-        r = self._net_pin_radius_px()
+        ppu = self._px_per_unit(w, h)
         project = self._project
         oval = self.create_oval
-        for x, y in zip(xs, ys):
-            sx, sy = project(x, y, w, h)
-            if sx < -r or sx > w + r or sy < -r or sy > h + r:
-                continue
-            oval(sx - r, sy - r, sx + r, sy + r,
-                 fill=THEME_HIGHLIGHT, outline="#ffffff", width=1)
+        for pad_pitch, xs, ys in groups:
+            r = self._net_pin_radius_px(pad_pitch, ppu)
+            for x, y in zip(xs, ys):
+                sx, sy = project(x, y, w, h)
+                if sx < -r or sx > w + r or sy < -r or sy > h + r:
+                    continue
+                oval(sx - r, sy - r, sx + r, sy + r,
+                     fill=self.NET_PIN_COLOR, outline="")
 
 
     def _draw_all_pins(self, w: int, h: int) -> None:
@@ -2305,7 +2358,8 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             if c.refdes == selected or \
                     not self._comp_pins_shown(pitch, n, ppu, max_pins):
                 continue
-            pin_r = pad_r(pitch, ppu, pin_floor, self.PAD_PITCH_FRAC_ALL)
+            pin_r = pad_r(self._pad_pitch(shape), ppu, pin_floor,
+                          self.PAD_PITCH_FRAC_ALL)
             big = pin_r >= self.PAD_RING_MIN_R
             name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
                        if pin_r >= self.PAD_NAME_MIN_R else None)
@@ -2335,7 +2389,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         theta = math.radians(c.rotation)
         ct, st = math.cos(theta), math.sin(theta)
         floor = max(0.8, 1.2 * (self.zoom ** 0.35))
-        pin_r = self._pad_radius_px(shape_pin_pitch(shape),
+        pin_r = self._pad_radius_px(self._pad_pitch(shape),
                                     self._px_per_unit(w, h), floor)
         sel_pin_r = max(3.5, floor * 2.6, pin_r * 1.35)
         for pin_name, dx, dy in shape.pins:
@@ -3564,8 +3618,8 @@ if _GL_AVAILABLE:
 
 
         def _draw_net_comps_gl(self, canvas, w: int, h: int) -> None:
-            """Every component on the selected net, as ONE Skia path
-            filled translucent yellow then outlined (two draw calls)."""
+            """Yellow outline on every component of the selected net, as
+            ONE Skia path (one draw call)."""
             if self._view_layer not in ("TOP", "BOTTOM"):
                 return
             path = _skia.Path()
@@ -3578,50 +3632,47 @@ if _GL_AVAILABLE:
                 any_poly = True
             if not any_poly:
                 return
-            fill = _skia.Paint()
-            fill.setAntiAlias(True)
-            fill.setStyle(_skia.Paint.Style.kFill_Style)
-            fill.setColor(self._hex_to_skia(THEME_HIGHLIGHT, 110))
-            canvas.drawPath(path, fill)
             line = _skia.Paint()
             line.setAntiAlias(True)
             line.setStyle(_skia.Paint.Style.kStroke_Style)
             line.setStrokeWidth(2.0)
-            line.setColor(self._hex_to_skia("#ffffff"))
+            line.setColor(self._hex_to_skia(self.NET_COMP_COLOR))
             canvas.drawPath(path, line)
 
 
         def _draw_net_pins_gl(self, canvas, w: int, h: int) -> None:
-            """Every pin of the selected net in two drawPoints calls
-            (white ring under, yellow dot over): O(1) Skia calls however
-            many pins the net has."""
+            """Every pin of the selected net as a solid yellow dot: one
+            drawPoints call per footprint (so each uses its own pad
+            size), however many pins the net has."""
             if self._view_layer not in ("TOP", "BOTTOM"):
                 return
-            xs, ys = self._net_pin_points()
-            if not xs:
+            groups = self._net_pin_groups()
+            if not groups:
                 return
             (_, _, _, _, _, _, _, _, base_scale, _, _, _, _,
              zoom, _, _) = self._frame_proj
             eff = base_scale * zoom
             if eff <= 1e-9:
                 return
+            ppu = self._px_per_unit(w, h)
             cache = getattr(self, "_net_pin_gl_cache", None)
             if cache is None or cache[0] is not self._net_pin_cache:
-                pts = [_skia.Point(x, -y) for x, y in zip(xs, ys)]
-                cache = (self._net_pin_cache, pts)
+                pts_groups = [
+                    (pp, [_skia.Point(x, -y) for x, y in zip(xs, ys)])
+                    for pp, xs, ys in groups
+                ]
+                cache = (self._net_pin_cache, pts_groups)
                 self._net_pin_gl_cache = cache
-            pts = cache[1]
-            r = self._net_pin_radius_px()
+            paint = _skia.Paint()
+            paint.setAntiAlias(True)
+            paint.setColor(self._hex_to_skia(self.NET_PIN_COLOR))
+            paint.setStyle(_skia.Paint.Style.kStroke_Style)
+            paint.setStrokeCap(_skia.Paint.Cap.kRound_Cap)
             canvas.save()
             canvas.concat(self._world_to_screen_matrix())
-            for color, width_px in (("#ffffff", 2.0 * (r + 1.2)),
-                                    (THEME_HIGHLIGHT, 2.0 * r)):
-                paint = _skia.Paint()
-                paint.setAntiAlias(True)
-                paint.setColor(self._hex_to_skia(color))
-                paint.setStyle(_skia.Paint.Style.kStroke_Style)
-                paint.setStrokeCap(_skia.Paint.Cap.kRound_Cap)
-                paint.setStrokeWidth(width_px / eff)
+            for pad_pitch, pts in cache[1]:
+                r = self._net_pin_radius_px(pad_pitch, ppu)
+                paint.setStrokeWidth(2.0 * r / eff)
                 canvas.drawPoints(
                     _skia.Canvas.PointMode.kPoints_PointMode, pts, paint)
             canvas.restore()
@@ -3666,7 +3717,7 @@ if _GL_AVAILABLE:
                 if not self._comp_pins_shown(group["pitch"], group["n"],
                                              ppu, max_pins):
                     continue
-                pin_r = self._pad_radius_px(group["pitch"], ppu, pin_floor,
+                pin_r = self._pad_radius_px(group["pad_pitch"], ppu, pin_floor,
                                             self.PAD_PITCH_FRAC_ALL)
                 if pin_r >= self.PAD_NAME_MIN_R:
                     big_shapes[group_name] = pin_r      # ring + name pass
@@ -3754,7 +3805,7 @@ if _GL_AVAILABLE:
             theta = math.radians(c.rotation)
             ct, st = math.cos(theta), math.sin(theta)
             floor = max(0.8, 1.2 * (self.zoom ** 0.35))
-            pin_r = self._pad_radius_px(shape_pin_pitch(shape),
+            pin_r = self._pad_radius_px(self._pad_pitch(shape),
                                         self._px_per_unit(w, h), floor)
             sel_pin_r = max(3.5, floor * 2.6, pin_r * 1.35)
 

@@ -350,7 +350,12 @@ class BoardTab(ttk.Frame):
         self.canvas = make_board_canvas(canvas_frame, self.board)
         self.canvas.pack(fill="both", expand=True)
 
-        info_frame = ttk.Frame(paned)
+        # The panel must NOT take its width from the tree columns inside
+        # (that made it ~300 px): fix the requested width and stop
+        # propagation, so the pane starts at the saved/default width.
+        self._info_w = clamp_info_panel_width(_load_info_panel_width(), 0)
+        info_frame = ttk.Frame(paned, width=self._info_w, height=100)
+        info_frame.pack_propagate(False)
         paned.add(info_frame, weight=0)
         self.info_tabs = ttk.Notebook(info_frame)
         self.info_tabs.pack(fill="both", expand=True)
@@ -367,9 +372,11 @@ class BoardTab(ttk.Frame):
         )
         self.info_tabs.add(self.net_panel, text="Net")
 
-        self._info_w = _load_info_panel_width()
         self._sash_placed = False
         paned.bind("<Configure>", self._place_sash, add="+")
+        paned.bind("<Map>", self._place_sash, add="+")
+        self.after(300, self._place_sash)
+        self.after(1000, self._place_sash)
         paned.bind("<ButtonRelease-1>", self._save_sash, add="+")
         self.canvas.set_traces_change_callback(self._on_traces_change)
 

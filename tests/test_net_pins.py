@@ -54,3 +54,14 @@ def test_net_components_unique_and_layer_filtered():
     assert len(refs) == 4 and len({id(x) for x in refs}) == 4
     c._view_layer = "BOTTOM"
     assert len(c._net_components()) == 1
+
+
+def test_net_pin_groups_by_footprint():
+    b = _board(3)
+    b.shapes["T"] = NS(pins=[("1", 0.0, 0.0)])
+    b.components["X"] = NS(shape="T", layer="TOP", x=7.0, y=7.0, rotation=0.0)
+    b.signals["GND"].append(("X", "1"))
+    c = _canvas(b)
+    c.units_per_mm = lambda: 1.0
+    groups = c._net_pin_groups()
+    assert sorted(len(g[1]) for g in groups) == [1, 3]
