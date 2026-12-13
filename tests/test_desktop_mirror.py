@@ -36,11 +36,12 @@ class _MirrorCanvas(CanvasCommon):
 
 class MirrorStateTests(unittest.TestCase):
     def test_is_mirrored_truth_table(self):
-        # Mirror is the user's toggle only; the layer does not change it.
+        # BOTTOM mirrors on its own; the user toggle XORs with that.
         for layer, user in itertools.product(LAYERS, (False, True)):
             cv = _MirrorCanvas(layer)
             cv._mirror_x = user
-            self.assertEqual(cv.is_mirrored, user, f"{layer} user={user}")
+            self.assertEqual(cv.is_mirrored, (layer == "BOTTOM") != user,
+                             f"{layer} user={user}")
             self.assertEqual(cv.mirror_x, user)
 
     def test_projection_flips_x_exactly_when_is_mirrored(self):
@@ -51,7 +52,9 @@ class MirrorStateTests(unittest.TestCase):
             self.assertAlmostEqual(x, 90.0 if cv.is_mirrored else 10.0)
             self.assertAlmostEqual(y, 5.0)
 
-    def test_mirror_choice_is_the_same_on_top_and_bottom(self):
+    def test_two_parts_swap_sides_on_bottom_like_android(self):
+        # The C976 / C975 pair the Android check uses: left/right order
+        # reverses on BOTTOM, and BOTTOM + Mirror restores it.
         def left_to_right(layer, user):
             cv = _MirrorCanvas(layer)
             cv._mirror_x = user
@@ -59,9 +62,10 @@ class MirrorStateTests(unittest.TestCase):
             xb = cv._apply_view_transform(60.0, 20.0)[0]   # "C975"
             return "C976 first" if xa < xb else "C975 first"
 
-        for layer in LAYERS:
-            self.assertEqual(left_to_right(layer, False), "C976 first")
-            self.assertEqual(left_to_right(layer, True), "C975 first")
+        self.assertEqual(left_to_right("TOP", False), "C976 first")
+        self.assertEqual(left_to_right("BOTTOM", False), "C975 first")
+        self.assertEqual(left_to_right("BOTTOM", True), "C976 first")
+        self.assertEqual(left_to_right("TOP", True), "C975 first")
 
     def test_view_transform_round_trips_for_every_orientation(self):
         for layer, user, quad in itertools.product(LAYERS, (False, True),
@@ -91,10 +95,10 @@ class MirrorStateTests(unittest.TestCase):
 
     def test_layer_indicator_says_whether_the_view_is_mirrored(self):
         expect = {
-            ("TOP", False): "TOP",
+            ("TOP", False): "TOP (looking down)",
             ("TOP", True): "TOP (mirrored)",
-            ("BOTTOM", False): "BOTTOM",
-            ("BOTTOM", True): "BOTTOM (mirrored)",
+            ("BOTTOM", False): "BOTTOM (mirrored, as if board flipped)",
+            ("BOTTOM", True): "BOTTOM (not mirrored)",
         }
         for (layer, user), text in expect.items():
             cv = _MirrorCanvas(layer)
@@ -154,25 +158,24 @@ class ViewerMirrorWidgetTests(unittest.TestCase):
         self.assertEqual(app.mirror_btn.text, "Mirror: OFF")
         self.assertIs(app.app._mirror_var.value, False)
 
-    def test_button_is_off_on_bottom_until_the_user_turns_it_on(self):
+    def test_button_reads_on_for_bottom_and_off_after_the_user_flips_it(self):
         app = _FakeTab(_MirrorCanvas("BOTTOM"))
         app._sync_mirror_widgets()
-        self.assertEqual(app.mirror_btn.text, "Mirror: OFF")
+        self.assertEqual(app.mirror_btn.text, "Mirror: ON")    # automatic flip
         app._toggle_mirror()
-        self.assertEqual(app.mirror_btn.text, "Mirror: ON")
+        self.assertEqual(app.mirror_btn.text, "Mirror: OFF")   # un-mirrored
         self.assertTrue(app.canvas.mirror_x)
 
-    def test_mirror_stays_on_when_switching_top_bottom_top(self):
+    def test_layer_change_refreshes_the_mirror_widgets(self):
         app = _FakeTab(_MirrorCanvas("TOP"))
         app._toggle_mirror()                       # user mirror on, TOP
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")
         app.canvas._view_layer = "BOTTOM"          # as set_view_layer does
-        app._sync_layer_widgets("BOTTOM")
-        self.assertEqual(app.mirror_btn.text, "Mirror: ON")
+        app._sync_layer_widgets("BOTTOM")          # the layer-change path
+        self.assertEqual(app.mirror_btn.text, "Mirror: OFF")  # ON xor BOTTOM
         app.canvas._view_layer = "TOP"
         app._sync_layer_widgets("TOP")
         self.assertEqual(app.mirror_btn.text, "Mirror: ON")
-        self.assertTrue(app.canvas.mirror_x)
 
     def test_sync_before_the_toolbar_exists_is_harmless(self):
         app = _FakeTab(_MirrorCanvas("TOP"))

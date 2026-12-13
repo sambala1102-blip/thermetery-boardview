@@ -196,6 +196,47 @@ def shape_outline_bbox(shape, units_per_mm: Optional[float] = None,
     return padded
 
 
+def pin_min_distance(pins, pitch: Optional[float]) -> Optional[float]:
+    """Smallest distance between two distinct pads of a shape (same
+    duplicate rule as pin_pitch). Grid-bucketed, so it is O(n) even for a
+    BGA with thousands of pins. `pitch` (the median nearest distance) sizes
+    the grid cells; the global minimum is never larger than it."""
+    if not pitch or pitch <= 0:
+        return None
+    pts = []
+    for p in pins:
+        try:
+            pts.append((float(p[1]), float(p[2])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if len(pts) < 2:
+        return None
+    xs = [x for x, _ in pts]
+    ys = [y for _, y in pts]
+    extent = max(max(xs) - min(xs), max(ys) - min(ys))
+    eps2 = (extent * _PITCH_DUPLICATE_FRACTION) ** 2
+    cell = pitch * 1.0001
+    grid: dict = {}
+    for i, (x, y) in enumerate(pts):
+        grid.setdefault((int(x // cell), int(y // cell)), []).append(i)
+    best = None
+    for i, (x, y) in enumerate(pts):
+        cx, cy = int(x // cell), int(y // cell)
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for j in grid.get((gx, gy), ()):
+                    if j <= i:
+                        continue
+                    dx = pts[j][0] - x
+                    dy = pts[j][1] - y
+                    d2 = dx * dx + dy * dy
+                    if d2 <= eps2:
+                        continue
+                    if best is None or d2 < best:
+                        best = d2
+    return best ** 0.5 if best is not None else None
+
+
 def shape_pin_pitch(shape) -> Optional[float]:
     """pin_pitch(shape.pins), memoised on the shape object."""
     cached = getattr(shape, "_pin_pitch_cache", None)
@@ -221,6 +262,7 @@ __all__ = [
     "outline_pad_for_shape",
     "outline_target_extent",
     "padded_outline_bbox",
+    "pin_min_distance",
     "pin_pitch",
     "shape_outline_bbox",
     "shape_pin_pitch",

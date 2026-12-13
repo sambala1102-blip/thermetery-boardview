@@ -31,7 +31,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import tkinter as tk
 
 from .parsers.boardview import BoardModel, Component
-from .units import (MILS_PER_MM, shape_outline_bbox, shape_pin_pitch,
+from .units import (MILS_PER_MM, pin_min_distance, shape_outline_bbox,
+                    shape_pin_pitch,
                     units_per_mm_for_span)
 
 # Optional Skia + numpy stack for fast trace rendering. The trace layer
@@ -259,7 +260,7 @@ class CanvasCommon:
     GHOST_OUTLINE = THEME_GHOST
     MIN_ZOOM = 0.4
     MAX_ZOOM = 60.0
-    WHEEL_FACTOR = 1.15
+    WHEEL_FACTOR = 1.32      # per wheel notch (was 1.15)
     DRAG_THRESHOLD_PX = 3
     CLICK_RADIUS_PX = 18
     PIN_CLICK_RADIUS_PX = 10
@@ -449,13 +450,13 @@ class CanvasCommon:
 
 
     def _apply_view_transform(self, x: float, y: float) -> Tuple[float, float]:
-        """World → rotated/mirrored world coords. Mirror is the user's toggle
-        only and does not change with the layer. Rotation is screen-CCW for
-        positive quadrants."""
+        """World → rotated/mirrored world coords. Layer flip and user mirror
+        are XORed (a board flipped to BOTTOM and then user-mirrored is back to
+        un-mirrored). Rotation is screen-CCW for positive quadrants."""
         x0, y0, x1, y1 = self.bounds
         cx_w = (x0 + x1) / 2
         cy_w = (y0 + y1) / 2
-        if self._mirror_x:
+        if (self._view_layer == "BOTTOM") ^ self._mirror_x:
             x = x0 + x1 - x
         q = self._rotation_quadrant % 4
         if q == 0:
@@ -483,7 +484,7 @@ class CanvasCommon:
         else:
             x = cx_w + (ry - cy_w)
             y = cy_w - (rx - cx_w)
-        if self._mirror_x:
+        if (self._view_layer == "BOTTOM") ^ self._mirror_x:
             x = x0 + x1 - x
         return (x, y)
 
@@ -497,10 +498,11 @@ class CanvasCommon:
 
     @property
     def is_mirrored(self) -> bool:
-        """True when the board is drawn left-right mirrored. This is just
-        the user's Mirror toggle: it stays the same when switching between
-        TOP and BOTTOM (no automatic flip for BOTTOM)."""
-        return self._mirror_x
+        """True when the board is currently drawn left-right mirrored.
+        BOTTOM mirrors automatically (as if the board were flipped over)
+        and the user's Mirror toggle XORs with that, so BOTTOM + Mirror is
+        drawn un-mirrored again. Same rule as `_apply_view_transform`."""
+        return (self._view_layer == "BOTTOM") ^ self._mirror_x
 
 
     def set_mirror_x(self, on: bool) -> None:
@@ -528,8 +530,12 @@ class CanvasCommon:
 
 
     def _layer_indicator(self) -> str:
+        """Short text for the viewed layer and whether it is drawn mirrored."""
         mirrored = self.is_mirrored
-        return f"{self._view_layer}{' (mirrored)' if mirrored else ''}"
+        if self._view_layer == "TOP":
+            return "TOP (mirrored)" if mirrored else "TOP (looking down)"
+        return ("BOTTOM (mirrored, as if board flipped)" if mirrored
+                else "BOTTOM (not mirrored)")
 
 
     def rotate(self, steps: int) -> None:
@@ -1046,10 +1052,18 @@ class CanvasCommon:
         out = pitch
         if pitch:
             try:
+                closest = pin_min_distance(shape.pins, pitch)
+                if closest:
+                    # Pads may never overlap their closest neighbour
+                    # (connector rows with a few far-away pins).
+                    out = min(out, 1.4 * closest)
+            except Exception:
+                pass
+            try:
                 x0, y0, x1, y1 = shape_outline_bbox(shape, self.units_per_mm())
                 short = min(x1 - x0, y1 - y0)
                 if short > 0:
-                    out = min(pitch, 0.97 * short)
+                    out = min(out, 0.97 * short)
             except Exception:
                 out = pitch
         try:
@@ -1877,8 +1891,8 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             # trace overlay below stay visible through the chip body.
             # Step-highlighted chips keep their yellow fill.
             fill = self.HIGHLIGHT if c.refdes in self._highlight else ""
-            outline, outline_width = self.SELECTED_OUTLINE, 3.0
-            label, label_color = True, THEME_LABEL_SELECTED
+            outline, outline_width = self.SELECTED_OUTLINE, 2.0
+            label, label_color = False, ""   # scaled label like any part
         else:
             return
 
@@ -1895,7 +1909,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                 # mode so sockets, BGAs, M.2/PCIe slots are findable at
                 # any zoom.
                 auto_fit = (fit_label_oriented(c.refdes, poly_w, poly_h)
-                            if mode == "normal" else None)
+                            if mode in ("normal", "selected") else None)
                 auto_label = auto_fit is not None
                 auto_size, auto_rot = auto_fit if auto_fit else (None, False)
                 if mode == "normal" and max(poly_w, poly_h) >= 18:
@@ -2348,6 +2362,9 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
 
 
     def _draw_pins(self, c: Component, w: int, h: int) -> None:
+        """Pads of the selected component, drawn exactly like every other
+        part's pads (hollow ring + pin name) so numbers stay readable; only
+        the clicked pin is marked, with a red ring."""
         shape = self.board.shapes.get(c.shape)
         if not shape:
             return
@@ -2355,34 +2372,38 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         ct, st = math.cos(theta), math.sin(theta)
         floor = max(0.8, 1.2 * (self.zoom ** 0.35))
         pin_r = self._pad_radius_px(self._pad_pitch(shape),
-                                    self._px_per_unit(w, h), floor)
-        sel_pin_r = max(3.5, floor * 2.6, pin_r * 1.35)
+                                    self._px_per_unit(w, h), floor,
+                                    self.PAD_PITCH_FRAC_ALL)
+        ring = pin_r >= self.PAD_RING_MIN_R
+        name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
+                   if pin_r >= self.PAD_NAME_MIN_R else None)
         for pin_name, dx, dy in shape.pins:
-            wx = c.x + dx * ct - dy * st
-            wy = c.y + dx * st + dy * ct
-            sx, sy = self._project(wx, wy, w, h)
+            sx, sy = self._project(c.x + dx * ct - dy * st,
+                                   c.y + dx * st + dy * ct, w, h)
             if sx < -2 or sx > w + 2 or sy < -2 or sy > h + 2:
                 continue
-            if pin_name == self._selected_pin:
-                self.create_oval(
-                    sx - sel_pin_r - 2, sy - sel_pin_r - 2,
-                    sx + sel_pin_r + 2, sy + sel_pin_r + 2,
-                    outline=self.SELECTED_PIN_RING, width=2,
-                )
-                self.create_oval(
-                    sx - sel_pin_r, sy - sel_pin_r,
-                    sx + sel_pin_r, sy + sel_pin_r,
-                    fill=self.SELECTED_PIN_COLOR, outline="",
-                )
-                self.create_text(
-                    sx + sel_pin_r + 4, sy, text=pin_name, anchor="w",
-                    fill=THEME_PIN_NAME, font=("Consolas", 10, "bold"),
-                )
-            else:
+            chosen = pin_name == self._selected_pin
+            if ring:
                 self.create_oval(
                     sx - pin_r, sy - pin_r, sx + pin_r, sy + pin_r,
-                    fill=self.PIN_COLOR, outline="",
-                )
+                    fill="", width=2 if chosen else 1,
+                    outline=(self.SELECTED_PIN_COLOR if chosen
+                             else self.PAD_RING_COLOR))
+                if name_px:
+                    self.create_text(
+                        sx, sy, text=pin_name, fill=THEME_PIN_NAME,
+                        font=("Consolas", -name_px, "bold"))
+                    continue
+            else:
+                r = max(pin_r, 2.5) if not chosen else max(pin_r, 3.5)
+                self.create_oval(
+                    sx - r, sy - r, sx + r, sy + r, outline="",
+                    fill=self.SELECTED_PIN_COLOR if chosen
+                    else self.ALL_PINS_COLOR)
+            if chosen:
+                self.create_text(
+                    sx + pin_r + 4, sy, text=pin_name, anchor="w",
+                    fill=THEME_PIN_NAME, font=("Consolas", 10, "bold"))
 
 
     def _apply_zoom(self, cx: int, cy: int, factor_in: float) -> None:
@@ -3117,7 +3138,7 @@ if _GL_AVAILABLE:
             x0, y0, x1, y1 = self.bounds
             cx_w = (x0 + x1) / 2
             cy_w = (y0 + y1) / 2
-            mirror = self._mirror_x
+            mirror = (self._view_layer == "BOTTOM") ^ self._mirror_x
             quad = self._rotation_quadrant % 4
             rx0_, ry0_, rx1_, ry1_ = self._render_bounds()
             bw = max(rx1_ - rx0_, 1.0)
@@ -3485,8 +3506,8 @@ if _GL_AVAILABLE:
                 fill = (highlight_fill if c.refdes in self._highlight
                         else None)
                 outline = sel_outline
-                outline_width = 3.0
-                want_label = True
+                outline_width = 2.0
+                want_label = False
 
             poly = self._component_polygon_screen(c, w, h)
             if poly:
@@ -3497,7 +3518,7 @@ if _GL_AVAILABLE:
                 poly_h = y1p - y0p
                 if poly_w >= 3 or poly_h >= 3:
                     auto_fit = (fit_label_oriented(c.refdes, poly_w, poly_h)
-                                if mode == "normal" else None)
+                                if mode in ("normal", "selected") else None)
                     auto_label = auto_fit is not None
                     auto_size, auto_rot = (auto_fit if auto_fit
                                            else (None, False))
@@ -3764,6 +3785,9 @@ if _GL_AVAILABLE:
         def _draw_pins_gl(
             self, canvas, c: Component, w: int, h: int,
         ) -> None:
+            """Pads of the selected component, drawn like every other
+            part's pads (hollow ring + pin name); only the clicked pin is
+            marked, with a red ring."""
             shape = self.board.shapes.get(c.shape)
             if not shape:
                 return
@@ -3771,46 +3795,58 @@ if _GL_AVAILABLE:
             ct, st = math.cos(theta), math.sin(theta)
             floor = max(0.8, 1.2 * (self.zoom ** 0.35))
             pin_r = self._pad_radius_px(self._pad_pitch(shape),
-                                        self._px_per_unit(w, h), floor)
-            sel_pin_r = max(3.5, floor * 2.6, pin_r * 1.35)
+                                        self._px_per_unit(w, h), floor,
+                                        self.PAD_PITCH_FRAC_ALL)
+            ring_on = pin_r >= self.PAD_RING_MIN_R
+            name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
+                       if pin_r >= self.PAD_NAME_MIN_R else None)
 
-            pin_paint = _skia.Paint()
-            pin_paint.setAntiAlias(True)
-            pin_paint.setColor(self._hex_to_skia(self.PIN_COLOR))
-
-            sel_paint = _skia.Paint()
-            sel_paint.setAntiAlias(True)
-            sel_paint.setColor(self._hex_to_skia(self.SELECTED_PIN_COLOR))
-
-            ring_paint = _skia.Paint()
-            ring_paint.setAntiAlias(True)
-            ring_paint.setStyle(_skia.Paint.Style.kStroke_Style)
-            ring_paint.setStrokeWidth(2.0)
-            ring_paint.setColor(self._hex_to_skia(self.SELECTED_PIN_RING))
-
+            ring = _skia.Paint()
+            ring.setAntiAlias(True)
+            ring.setStyle(_skia.Paint.Style.kStroke_Style)
+            ring.setStrokeWidth(1.0)
+            ring.setColor(self._hex_to_skia(self.PAD_RING_COLOR))
+            chosen_ring = _skia.Paint()
+            chosen_ring.setAntiAlias(True)
+            chosen_ring.setStyle(_skia.Paint.Style.kStroke_Style)
+            chosen_ring.setStrokeWidth(2.0)
+            chosen_ring.setColor(self._hex_to_skia(self.SELECTED_PIN_COLOR))
+            dot = _skia.Paint()
+            dot.setAntiAlias(True)
             label_paint = _skia.Paint()
             label_paint.setAntiAlias(True)
             label_paint.setColor(self._hex_to_skia(THEME_PIN_NAME))
+            name_font = None
+            if name_px:
+                name_font = _skia.Font(self._typeface, float(name_px))
+                name_font.setEdging(_skia.Font.Edging.kAntiAlias)
 
             for pin_name, dx, dy in shape.pins:
-                wx = c.x + dx * ct - dy * st
-                wy = c.y + dx * st + dy * ct
-                sx, sy = self._project(wx, wy, w, h)
+                sx, sy = self._project(c.x + dx * ct - dy * st,
+                                       c.y + dx * st + dy * ct, w, h)
                 if sx < -2 or sx > w + 2 or sy < -2 or sy > h + 2:
                     continue
-                if pin_name == self._selected_pin:
-                    canvas.drawCircle(sx, sy, sel_pin_r + 2, ring_paint)
-                    canvas.drawCircle(sx, sy, sel_pin_r, sel_paint)
+                chosen = pin_name == self._selected_pin
+                if ring_on:
+                    canvas.drawCircle(sx, sy, pin_r,
+                                      chosen_ring if chosen else ring)
+                    if name_font is not None:
+                        self._draw_text_centered(canvas, pin_name, name_font,
+                                                 label_paint, sx, sy)
+                        continue
+                else:
+                    r = max(pin_r, 2.5) if not chosen else max(pin_r, 3.5)
+                    dot.setColor(self._hex_to_skia(
+                        self.SELECTED_PIN_COLOR if chosen
+                        else self.ALL_PINS_COLOR))
+                    canvas.drawCircle(sx, sy, r, dot)
+                if chosen:
                     blob = _skia.TextBlob.MakeFromString(
-                        pin_name, self._font_pin,
-                    )
+                        pin_name, self._font_pin)
                     metrics = self._font_pin.getMetrics()
                     baseline = sy - (metrics.fAscent + metrics.fDescent) / 2
-                    canvas.drawTextBlob(
-                        blob, sx + sel_pin_r + 4, baseline, label_paint,
-                    )
-                else:
-                    canvas.drawCircle(sx, sy, pin_r, pin_paint)
+                    canvas.drawTextBlob(blob, sx + pin_r + 4, baseline,
+                                        label_paint)
 
 
         def _segments_arrays(self, topo):
