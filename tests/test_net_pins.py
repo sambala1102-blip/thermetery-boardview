@@ -82,3 +82,18 @@ def test_pin_net_lookup_maps_every_pin():
     c = _canvas(_board(3))
     m = c._pin_net_lookup()
     assert m[("C1", "1")] == "GND" and m[("B1", "1")] == "GND"
+
+
+def test_blank_click_clears_everything_and_notifies():
+    c = _canvas(_board(3))
+    events = []
+    c._selected_refdes, c._selected_pin = "C1", "1"
+    c._highlight = {"C0", "C2"}
+    c._on_select = lambda r: events.append(("sel", r))
+    c._on_pin_select = lambda p: events.append(("pin", p))
+    c.set_blank_click_callback(lambda: events.append("blank"))
+    c._schedule_redraw = lambda: events.append("redraw")
+    c._blank_click()
+    assert (c._selected_refdes, c._selected_pin, c._selected_net) == (None, None, None)
+    assert c._highlight == set()
+    assert events == ["redraw", ("sel", None), ("pin", None), "blank"]

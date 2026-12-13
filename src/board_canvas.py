@@ -475,6 +475,32 @@ class CanvasCommon:
         self._on_pin_select = cb
 
 
+    def set_blank_click_callback(self, cb: Callable[[], None]) -> None:
+        """Called after a click on empty board has cleared every
+        selection / highlight (the app clears its panels and search
+        boxes there)."""
+        self._on_blank_click = cb
+
+
+    def _blank_click(self) -> None:
+        """Click on empty board: drop the selected part, pin, net and
+        every highlight (net-lit parts and pins go with the net)."""
+        had_part = self._selected_refdes is not None
+        had_pin = self._selected_pin is not None
+        self._selected_refdes = None
+        self._selected_pin = None
+        self._selected_net = None
+        self._highlight = set()
+        self._schedule_redraw()
+        if had_part and self._on_select:
+            self._on_select(None)
+        if had_pin and self._on_pin_select:
+            self._on_pin_select(None)
+        cb = getattr(self, "_on_blank_click", None)
+        if cb:
+            cb()
+
+
     def set_traces_change_callback(
         self, cb: Callable[[bool], None],
     ) -> None:
@@ -674,6 +700,12 @@ class CanvasCommon:
 
     def _on_press(self, event: tk.Event) -> None:
         self._hide_hover()
+        # Take keyboard focus from the Component/Net search boxes so
+        # Space, M, R etc. act as shortcuts instead of typing there.
+        try:
+            self.focus_set()
+        except tk.TclError:
+            pass
         self._drag_start = (event.x, event.y, self.pan_x, self.pan_y)
         self._has_dragged = False
         self.config(cursor="fleur")
@@ -2673,17 +2705,15 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                         return
 
         refdes = self._find_component_at(cx, cy)
+        if refdes is None:
+            self._blank_click()
+            return
         if refdes != self._selected_refdes:
             self._selected_refdes = refdes
             self._selected_pin = None
             self._redraw()
             if self._on_select:
                 self._on_select(refdes)
-        elif refdes is None and self._selected_pin:
-            self._selected_pin = None
-            self._redraw()
-            if self._on_pin_select:
-                self._on_pin_select(None)
 
 
 # ----- GPU-accelerated board canvas (Tier 1) ------------------------------
@@ -4845,17 +4875,15 @@ if _GL_AVAILABLE:
                                     self._on_pin_select(pin)
                             return
             refdes = self._find_component_at(cx, cy)
+            if refdes is None:
+                self._blank_click()
+                return
             if refdes != self._selected_refdes:
                 self._selected_refdes = refdes
                 self._selected_pin = None
                 self._schedule_redraw()
                 if self._on_select:
                     self._on_select(refdes)
-            elif refdes is None and self._selected_pin:
-                self._selected_pin = None
-                self._schedule_redraw()
-                if self._on_pin_select:
-                    self._on_pin_select(None)
 
 
         def _on_motion(self, event: tk.Event) -> None:

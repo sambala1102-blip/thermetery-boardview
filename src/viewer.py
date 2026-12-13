@@ -188,6 +188,7 @@ class BoardTab(ttk.Frame):
         self.canvas.set_select_callback(self._on_canvas_select)
         self.canvas.set_layer_change_callback(self._on_canvas_layer_change)
         self.canvas.set_pin_select_callback(self._on_canvas_pin_select)
+        self.canvas.set_blank_click_callback(self._on_canvas_blank_click)
         self.canvas.set_measure_change_callback(self._on_measure_change)
 
         self._count_board_layers()
@@ -466,6 +467,20 @@ class BoardTab(ttk.Frame):
             self.info_tabs.select(self.comp_panel)
         else:
             self.comp_panel.show_placeholder()
+        self._update_status()
+
+    def _on_canvas_blank_click(self) -> None:
+        """Click on empty board: the canvas has cleared the selection and
+        all highlights; clear the info panels and both search boxes too
+        and give the keyboard back to the board."""
+        self.comp_panel.show_placeholder()
+        self.net_panel.show_placeholder()
+        self.comp_search.clear()
+        self.net_search.clear()
+        try:
+            self.canvas.focus_set()
+        except tk.TclError:
+            pass
         self._update_status()
 
     def _on_canvas_layer_change(self, layer: str) -> None:
