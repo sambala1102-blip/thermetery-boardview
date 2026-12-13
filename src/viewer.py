@@ -139,6 +139,16 @@ def _load_show_all_pins() -> bool:
     return bool(_load_config().get("show_all_pins_v2", True))
 
 
+def _load_tooltip_on() -> bool:
+    return bool(_load_config().get("tooltip_on_v1", True))
+
+
+def _remember_tooltip_on(on: bool) -> None:
+    config = _load_config()
+    config["tooltip_on_v1"] = bool(on)
+    _save_config(config)
+
+
 def _remember_show_all_pins(on: bool) -> None:
     config = _load_config()
     config["show_all_pins_v2"] = bool(on)
@@ -195,6 +205,7 @@ class BoardTab(ttk.Frame):
         # Restore the persisted "Always show pads" toggle (default off).
         # After _count_board_layers: it refreshes the status bar.
         self._set_show_all_pins(_load_show_all_pins(), persist=False)
+        self._set_tooltip(_load_tooltip_on(), persist=False)
         self._update_status()
 
         # Drag-drop wiring goes last so the canvas exists. Failure to set
@@ -232,6 +243,9 @@ class BoardTab(ttk.Frame):
             return
         app._mirror_var.set(self.canvas.is_mirrored)
         app._pads_var.set(self.canvas.show_all_pins)
+        tip_var = getattr(app, "_tooltip_var", None)
+        if tip_var is not None:
+            tip_var.set(self.canvas.hover_enabled)
 
     def _build_pin_to_net(self) -> None:
         self._pin_to_net = {}
@@ -305,6 +319,10 @@ class BoardTab(ttk.Frame):
                                    command=self._toggle_show_all_pins,
                                    width=10)
         self.pads_btn.pack(side="right", padx=(4, 0))
+        self.tooltip_btn = ttk.Button(toolbar, text="Tooltip: ON",
+                                      command=self._toggle_tooltip,
+                                      width=12)
+        self.tooltip_btn.pack(side="right", padx=(4, 0))
         self.toolbar = toolbar
         self.reset_btn = ttk.Button(toolbar, text="Reset view",
                                     command=lambda: self.canvas.reset_view())
@@ -653,6 +671,17 @@ class BoardTab(ttk.Frame):
             _remember_show_all_pins(on)
         self._update_status()
 
+    def _toggle_tooltip(self) -> None:
+        self._set_tooltip(not self.canvas.hover_enabled)
+
+    def _set_tooltip(self, on: bool, *, persist: bool = True) -> None:
+        self.canvas.set_hover_enabled(on)
+        if hasattr(self, "tooltip_btn"):
+            self.tooltip_btn.config(text=f"Tooltip: {'ON' if on else 'OFF'}")
+        if persist:
+            _remember_tooltip_on(on)
+        self._push_menu_state()
+
     def _sync_pads_widgets(self) -> None:
         on = self.canvas.show_all_pins
         if hasattr(self, "pads_btn"):
@@ -740,6 +769,7 @@ class ViewerApp(tk.Tk):
         # View-menu check items, shared by all tabs (the current tab writes
         # them; see BoardTab._push_menu_state).
         self._pads_var = tk.BooleanVar(value=True)
+        self._tooltip_var = tk.BooleanVar(value=True)
         self._mirror_var = tk.BooleanVar(value=False)
 
         self._build_menu()
@@ -756,6 +786,7 @@ class ViewerApp(tk.Tk):
             (("t", "T"), BoardTab._toggle_traces),
             (("d", "D"), BoardTab._toggle_measure),
             (("p", "P"), BoardTab._toggle_show_all_pins),
+            (("i", "I"), BoardTab._toggle_tooltip),
             (("m", "M"), BoardTab._toggle_mirror),
             (("r", "R"), BoardTab._rotate_cw),
             (("<Escape>",), BoardTab._on_escape),
@@ -1154,6 +1185,11 @@ class ViewerApp(tk.Tk):
         view_menu.add_checkbutton(label="Always show pads", accelerator="P",
                                   variable=self._pads_var,
                                   command=self._on_pads_menu_pick)
+        view_menu.add_checkbutton(
+            label="Tooltip on hover", accelerator="I",
+            variable=self._tooltip_var,
+            command=lambda: self._on_tab(
+                lambda t: t._set_tooltip(bool(self._tooltip_var.get()))))
         view_menu.add_separator()
         # "Mirror view": flips the board left-right. The check shows what
         # is drawn now, so on BOTTOM (which mirrors automatically, as if

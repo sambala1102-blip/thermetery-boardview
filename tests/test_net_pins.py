@@ -97,3 +97,11 @@ def test_blank_click_clears_everything_and_notifies():
     assert (c._selected_refdes, c._selected_pin, c._selected_net) == (None, None, None)
     assert c._highlight == set()
     assert events == ["redraw", ("sel", None), ("pin", None), "blank"]
+
+
+def test_groups_empty_after_net_cleared():
+    obj = NS(
+        _net_pin_points=lambda: ([], []),
+        _net_pin_cache=("k", [1.0], [2.0], [(1.0, [1.0], [2.0])]),
+    )
+    assert CanvasCommon._net_pin_groups(obj) == []

@@ -934,7 +934,11 @@ class CanvasCommon:
         """The selected net's pins grouped by footprint:
         [(pad_pitch, xs, ys)], so each footprint's dots can use its own
         pad size."""
-        self._net_pin_points()
+        xs, _ys = self._net_pin_points()
+        if not xs:
+            # No net (or none of its pins on this layer): never hand back
+            # the previous net's cached groups, or its dots stay lit.
+            return []
         cache = getattr(self, "_net_pin_cache", None)
         return cache[3] if cache else []
 
@@ -1162,8 +1166,19 @@ class CanvasCommon:
         self._pin_net_cache = (id(self.board), m)
         return m
 
+    @property
+    def hover_enabled(self) -> bool:
+        return getattr(self, "_hover_enabled", True)
+
+    def set_hover_enabled(self, on: bool) -> None:
+        """Tooltip on/off (user setting; the app persists it)."""
+        self._hover_enabled = bool(on)
+        if not on:
+            self._hide_hover()
+
     def _schedule_hover(self, x: int, y: int) -> None:
-        if self._tab_closed or not self._tab_active:
+        if (self._tab_closed or not self._tab_active
+                or not self.hover_enabled):
             return
         self._hover_xy = (x, y)
         job = getattr(self, "_hover_job", None)
