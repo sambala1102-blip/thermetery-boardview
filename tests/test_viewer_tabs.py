@@ -466,8 +466,8 @@ if __name__ == "__main__":
 
 def test_clamp_info_panel_width():
     from src.viewer import clamp_info_panel_width as f
-    assert f(None, 1000) == 270
-    assert f("abc", 1000) == 270
-    assert f(50, 1000) == 180
+    assert f(None, 1000) == 135
+    assert f("abc", 1000) == 135
+    assert f(50, 1000) == 90
     assert f(900, 1000) == 600
     assert f(300, 1000) == 300

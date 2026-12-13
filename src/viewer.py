@@ -107,13 +107,13 @@ def _clear_recent_persisted() -> None:
     _save_config(config)
 
 
-INFO_PANEL_DEFAULT_W = 270
-INFO_PANEL_MIN_W = 180
+INFO_PANEL_DEFAULT_W = 135
+INFO_PANEL_MIN_W = 90
 
 
 def clamp_info_panel_width(width: Any, total: int) -> int:
     """Width (px) for the right-hand Component/Net panel: the saved
-    value (or the 270 px default), kept inside [180, 60% of window]."""
+    value (or the 135 px default), kept inside [90, 60% of window]."""
     try:
         w = int(width)
     except (TypeError, ValueError):
@@ -123,19 +123,19 @@ def clamp_info_panel_width(width: Any, total: int) -> int:
 
 
 def _load_info_panel_width() -> int:
-    return _load_config().get("info_panel_width", INFO_PANEL_DEFAULT_W)
+    return _load_config().get("info_panel_width_v2", INFO_PANEL_DEFAULT_W)
 
 
 def _remember_info_panel_width(px: int) -> None:
     config = _load_config()
-    config["info_panel_width"] = int(px)
+    config["info_panel_width_v2"] = int(px)
     _save_config(config)
 
 
 def _load_show_all_pins() -> bool:
     """Persisted "Always show pads" toggle (config key `show_all_pins`).
     Default off."""
-    return bool(_load_config().get("show_all_pins", False))
+    return bool(_load_config().get("show_all_pins", True))
 
 
 def _remember_show_all_pins(on: bool) -> None:
@@ -534,6 +534,14 @@ class BoardTab(ttk.Frame):
         self._sync_layer_widgets(new_layer)
         self._update_status()
 
+    def _toggle_top_bottom(self) -> None:
+        """Space bar: flip between TOP and BOTTOM (from an inner layer
+        go to TOP)."""
+        new_layer = "BOTTOM" if self.canvas.view_layer == "TOP" else "TOP"
+        self.canvas.set_view_layer(new_layer)
+        self._sync_layer_widgets(new_layer)
+        self._update_status()
+
     def _sync_layer_widgets(self, layer: str) -> None:
         """Refresh the toolbar layer dropdown / button label after a
         layer change. Called from both the L-key cycle and any callback
@@ -704,7 +712,7 @@ class ViewerApp(tk.Tk):
         self._tab_switch_mode = mode if mode in ("raise", "forget") else "raise"
         # View-menu check items, shared by all tabs (the current tab writes
         # them; see BoardTab._push_menu_state).
-        self._pads_var = tk.BooleanVar(value=False)
+        self._pads_var = tk.BooleanVar(value=True)
         self._mirror_var = tk.BooleanVar(value=False)
 
         self._build_menu()
@@ -727,6 +735,12 @@ class ViewerApp(tk.Tk):
             for key in keys:
                 self.bind(key, lambda e, a=action: self._safe(
                     lambda: self._on_tab(a)))
+        self.bind_all("<space>", self._on_space_key, add="+")
+        # A toolbar button that kept focus would also "click" on Space;
+        # Space is the TOP/BOTTOM key, so replace that class binding.
+        for cls in ("TButton", "Button", "TCheckbutton", "Checkbutton",
+                    "Treeview", "TNotebook"):
+            self.bind_class(cls, "<space>", self._on_space_key)
         self.bind("<Home>", lambda e: self._safe(
             lambda: self._on_tab(lambda t: t.canvas.reset_view())))
         self.bind("<Control-o>", lambda e: self._menu_open_board())
@@ -774,6 +788,23 @@ class ViewerApp(tk.Tk):
     @property
     def canvas(self):
         return self.current_tab.canvas if self.current_tab else None
+
+    _TEXT_WIDGET_CLASSES = ("Entry", "TEntry", "TCombobox", "Text",
+                            "Spinbox", "TSpinbox", "Listbox")
+
+    def _on_space_key(self, event) -> Optional[str]:
+        """Space = TOP/BOTTOM, except while typing in a text field."""
+        try:
+            w = self.focus_get()
+            if w is None or w.winfo_toplevel() is not self:
+                return None
+            if w.winfo_class() in self._TEXT_WIDGET_CLASSES and \
+                    str(w.cget("state")) != "readonly":
+                return None
+        except (tk.TclError, KeyError):
+            return None
+        self._safe(lambda: self._on_tab(BoardTab._toggle_top_bottom))
+        return "break"
 
     def _on_tab(self, action: Callable[["BoardTab"], None]) -> None:
         """Run `action(tab)` on the current tab, if there is one."""

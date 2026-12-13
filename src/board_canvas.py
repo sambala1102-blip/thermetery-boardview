@@ -81,10 +81,10 @@ THEME_SELECTED_PIN = "#ff3b3b"
 THEME_GHOST = "#3d3d3d"             # components seen from an inner layer
 THEME_VIA = "#ff9a3c"
 THEME_LABEL_TOP = "#ffffff"
-THEME_LABEL_BOTTOM = "#ff9a8a"
+THEME_LABEL_BOTTOM = "#ffffff"
 THEME_LABEL_HIGHLIGHT = "#ffffcc"
-THEME_LABEL_SELECTED = "#ffb0b0"
-THEME_PIN_NAME = "#ffb0b0"
+THEME_LABEL_SELECTED = "#ffffff"
+THEME_PIN_NAME = "#ffffff"
 THEME_STATUS_TEXT = "#cccccc"
 
 # Per-layer colors used by both the CPU and GL trace renderers. Inner layers
@@ -101,8 +101,9 @@ _LAYER_OUTER = {
 }
 
 
-LABEL_MIN_PX = 8
-LABEL_MAX_PX = 30
+LABEL_MIN_PX = 7
+LABEL_MAX_PX = 220
+_LABEL_H_FRAC = 0.7       # font size / box height
 _LABEL_CHAR_W = 0.62      # average glyph width / font size (monospace-ish)
 
 
@@ -114,7 +115,7 @@ def fit_label_font(text: str, box_w: float, box_h: float,
     the caller hides the label. Pure function, no GUI dependency."""
     if not text or box_w <= 0 or box_h <= 0:
         return None
-    by_height = box_h * 0.62
+    by_height = box_h * _LABEL_H_FRAC
     by_width = (box_w * 0.92) / (len(text) * _LABEL_CHAR_W)
     size = int(min(by_height, by_width, max_px))
     return size if size >= min_px else None
@@ -979,6 +980,7 @@ class CanvasCommon:
     # the all-pins overlay). Both stay under 0.5 so neighbours never touch.
     PAD_PITCH_FRAC = 0.27
     PAD_PITCH_FRAC_ALL = 0.30
+    PAD_NAME_MIN_R = 7.0     # pad radius (px) from which it is a named ring
 
     @staticmethod
     def _pad_radius_px(pitch, ppu: float, floor: float,
@@ -2281,15 +2283,26 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     not self._comp_pins_shown(pitch, n, ppu, max_pins):
                 continue
             pin_r = pad_r(pitch, ppu, pin_floor, self.PAD_PITCH_FRAC_ALL)
+            big = pin_r >= self.PAD_NAME_MIN_R
+            name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
+                       if big else None)
             theta = math.radians(c.rotation)
             ct, st = math.cos(theta), math.sin(theta)
-            for _pin_name, dx, dy in shape.pins:
+            for pin_name, dx, dy in shape.pins:
                 sx, sy = project(c.x + dx * ct - dy * st,
                                  c.y + dx * st + dy * ct, w, h)
                 if sx < -2 or sx > w + 2 or sy < -2 or sy > h + 2:
                     continue
-                create_oval(sx - pin_r, sy - pin_r, sx + pin_r, sy + pin_r,
-                            fill=color, outline="")
+                if big:
+                    create_oval(sx - pin_r, sy - pin_r, sx + pin_r, sy + pin_r,
+                                fill="", outline="#ffffff", width=1)
+                    if name_px:
+                        self.create_text(
+                            sx, sy, text=pin_name, fill=THEME_PIN_NAME,
+                            font=("Consolas", -name_px, "bold"))
+                else:
+                    create_oval(sx - pin_r, sy - pin_r, sx + pin_r, sy + pin_r,
+                                fill=color, outline="")
 
 
     def _draw_pins(self, c: Component, w: int, h: int) -> None:
@@ -3302,7 +3315,7 @@ if _GL_AVAILABLE:
                 dot_only = onscreen & ~draw_poly
                 # Cheap numpy pre-filter: smallest possible label is
                 # LABEL_MIN_PX tall, so skip boxes that cannot fit one.
-                big_mask = draw_poly & (poly_h_arr >= LABEL_MIN_PX / 0.62)
+                big_mask = draw_poly & (poly_h_arr >= LABEL_MIN_PX / _LABEL_H_FRAC)
 
                 idx_list = idx.tolist()
                 if big_mask.any():
@@ -3615,12 +3628,16 @@ if _GL_AVAILABLE:
             paint.setStrokeCap(_skia.Paint.Cap.kRound_Cap)
             canvas.save()
             canvas.concat(self._world_to_screen_matrix())
-            for group in entry["groups"].values():
+            big_shapes: Dict[str, float] = {}
+            for group_name, group in entry["groups"].items():
                 if not self._comp_pins_shown(group["pitch"], group["n"],
                                              ppu, max_pins):
                     continue
                 pin_r = self._pad_radius_px(group["pitch"], ppu, pin_floor,
                                             self.PAD_PITCH_FRAC_ALL)
+                if pin_r >= self.PAD_NAME_MIN_R:
+                    big_shapes[group_name] = pin_r      # ring + name pass
+                    continue
                 paint.setStrokeWidth(2.0 * pin_r / effective_scale)
                 pts = group.get("gl_points")
                 if pts is None:
@@ -3630,6 +3647,51 @@ if _GL_AVAILABLE:
                 canvas.drawPoints(_skia.Canvas.PointMode.kPoints_PointMode,
                                   pts, paint)
             canvas.restore()
+            if big_shapes:
+                self._draw_named_pads_gl(canvas, w, h, entry, big_shapes)
+
+
+        def _draw_named_pads_gl(self, canvas, w: int, h: int, entry,
+                                big_shapes: Dict[str, float]) -> None:
+            """Zoomed-in pads: white ring with the pin name inside (like
+            the old viewer). Only runs when pads are >= PAD_NAME_MIN_R px,
+            so only a modest number are on screen."""
+            rx0, ry0, rx1, ry1 = self._viewport_world(w, h)
+            ring = _skia.Paint()
+            ring.setAntiAlias(True)
+            ring.setStyle(_skia.Paint.Style.kStroke_Style)
+            ring.setStrokeWidth(1.0)
+            ring.setColor(self._hex_to_skia("#ffffff"))
+            text_paint = _skia.Paint()
+            text_paint.setAntiAlias(True)
+            text_paint.setColor(self._hex_to_skia(THEME_PIN_NAME))
+            fonts: Dict[int, Any] = {}
+            selected = self._selected_refdes
+            for c, shape, minx, miny, maxx, maxy, _pitch, _n in entry["comps"]:
+                r = big_shapes.get(c.shape)
+                if r is None or c.refdes == selected:
+                    continue
+                if maxx < rx0 or minx > rx1 or maxy < ry0 or miny > ry1:
+                    continue
+                size = fit_label_font("00", 2 * r, 2 * r, 6, 14)
+                font = None
+                if size:
+                    font = fonts.get(size)
+                    if font is None:
+                        font = _skia.Font(self._typeface, float(size))
+                        font.setEdging(_skia.Font.Edging.kAntiAlias)
+                        fonts[size] = font
+                theta = math.radians(c.rotation)
+                ct, st = math.cos(theta), math.sin(theta)
+                for pin_name, dx, dy in shape.pins:
+                    sx, sy = self._project(c.x + dx * ct - dy * st,
+                                           c.y + dx * st + dy * ct, w, h)
+                    if sx < -r or sx > w + r or sy < -r or sy > h + r:
+                        continue
+                    canvas.drawCircle(sx, sy, r, ring)
+                    if font is not None:
+                        self._draw_text_centered(canvas, pin_name, font,
+                                                 text_paint, sx, sy)
 
 
         def _draw_pins_gl(
