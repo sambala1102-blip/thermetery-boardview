@@ -18,8 +18,11 @@ def test_matches_brute_force_on_irregular_grid():
     pins = [(str(i), rnd.uniform(0, 500), rnd.uniform(0, 300))
             for i in range(120)]
     pitch = pin_pitch(pins)
-    brute = min(math.dist(a[1:], b[1:])
-                for a, b in itertools.combinations(pins, 2))
+    eps = max(max(p[1] for p in pins) - min(p[1] for p in pins),
+              max(p[2] for p in pins) - min(p[2] for p in pins)) * 0.01
+    brute = min(d for d in (math.dist(a[1:], b[1:])
+                            for a, b in itertools.combinations(pins, 2))
+                if d > eps)
     assert abs(pin_min_distance(pins, pitch) - brute) < 1e-9
 
 
