@@ -196,9 +196,11 @@ def shape_outline_bbox(shape, units_per_mm: Optional[float] = None,
     return padded
 
 
-def pin_min_distance(pins, pitch: Optional[float]) -> Optional[float]:
-    """Smallest distance between two distinct pads of a shape (same
-    duplicate rule as pin_pitch). Grid-bucketed, so it is O(n) even for a
+def pin_min_distance(pins, pitch: Optional[float],
+                     dup_fraction: float = 0.001) -> Optional[float]:
+    """Smallest distance between two distinct pads of a shape. Pads closer
+    than `dup_fraction` of the pin cloud extent count as one (much tighter
+    than pin_pitch's 1 %, so DIMM/PCIe rows at ~0.4 % still register). Grid-bucketed, so it is O(n) even for a
     BGA with thousands of pins. `pitch` (the median nearest distance) sizes
     the grid cells; the global minimum is never larger than it."""
     if not pitch or pitch <= 0:
@@ -214,7 +216,7 @@ def pin_min_distance(pins, pitch: Optional[float]) -> Optional[float]:
     xs = [x for x, _ in pts]
     ys = [y for _, y in pts]
     extent = max(max(xs) - min(xs), max(ys) - min(ys))
-    eps2 = (extent * _PITCH_DUPLICATE_FRACTION) ** 2
+    eps2 = (extent * dup_fraction) ** 2
     cell = pitch * 1.0001
     grid: dict = {}
     for i, (x, y) in enumerate(pts):

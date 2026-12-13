@@ -213,6 +213,63 @@ def _segments_by_layer(topo) -> Dict[str, list]:
 # ----- Shared canvas behavior ---------------------------------------------
 
 
+class _PinTooltip:
+    """Small borderless popup shown next to the mouse while it rests on a
+    pad: part name, pin, net and the part's pin list (like the old viewer)."""
+
+    def __init__(self, owner: "tk.Misc") -> None:
+        self._owner = owner
+        self._top: Optional[tk.Toplevel] = None
+        self._head: Optional[tk.Label] = None
+        self._body: Optional[tk.Label] = None
+        self.visible = False
+
+    def _ensure(self) -> None:
+        if self._top is not None:
+            return
+        top = tk.Toplevel(self._owner)
+        top.withdraw()
+        top.overrideredirect(True)
+        try:
+            top.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        frame = tk.Frame(top, background="#ffffff", highlightthickness=1,
+                         highlightbackground="#8a8a8a")
+        frame.pack()
+        self._head = tk.Label(frame, background="#ffffff", foreground="#000000",
+                              font=("Segoe UI", 10, "bold"), anchor="w",
+                              justify="left")
+        self._head.pack(fill="x", padx=8, pady=(6, 0))
+        self._body = tk.Label(frame, background="#ffffff", foreground="#222222",
+                              font=("Consolas", 9), anchor="w", justify="left")
+        self._body.pack(fill="x", padx=8, pady=(0, 6))
+        self._top = top
+
+    def show(self, x_root: int, y_root: int, head: str, body: str) -> None:
+        self._ensure()
+        assert self._top and self._head and self._body
+        self._head.config(text=head)
+        self._body.config(text=body)
+        self._top.update_idletasks()
+        tw, th = self._top.winfo_reqwidth(), self._top.winfo_reqheight()
+        sw, sh = self._top.winfo_screenwidth(), self._top.winfo_screenheight()
+        x = x_root + 16
+        y = y_root + 16
+        if x + tw > sw:
+            x = max(0, x_root - tw - 8)
+        if y + th > sh:
+            y = max(0, y_root - th - 8)
+        self._top.geometry(f"+{x}+{y}")
+        self._top.deiconify()
+        self.visible = True
+
+    def hide(self) -> None:
+        if self._top is not None and self.visible:
+            self._top.withdraw()
+        self.visible = False
+
+
 class CanvasCommon:
     """Behavior shared verbatim by BoardCanvasCPU and BoardCanvasGL:
     view/projection transforms, hit-testing, the measurement tool, and
@@ -377,6 +434,8 @@ class CanvasCommon:
         active = bool(active)
         was = self._tab_active
         self._tab_active = active
+        if not active:
+            self._hide_hover()
         if active and not was and not self._tab_closed:
             self._schedule_redraw()
 
@@ -384,6 +443,7 @@ class CanvasCommon:
     def release_resources(self) -> None:
         """Free renderer resources ahead of `destroy()`. The CPU tier has
         nothing beyond the widget itself; the GL tier overrides this."""
+        self._hide_hover()
         self._tab_active = False
         self._tab_closed = True
 
@@ -601,16 +661,19 @@ class CanvasCommon:
 
 
     def _on_wheel(self, event: tk.Event) -> None:
+        self._hide_hover()
         f = self.WHEEL_FACTOR if event.delta > 0 else 1 / self.WHEEL_FACTOR
         self._apply_zoom(event.x, event.y, f)
 
 
     def _on_wheel_x11(self, event: tk.Event) -> None:
+        self._hide_hover()
         f = self.WHEEL_FACTOR if event.num == 4 else 1 / self.WHEEL_FACTOR
         self._apply_zoom(event.x, event.y, f)
 
 
     def _on_press(self, event: tk.Event) -> None:
+        self._hide_hover()
         self._drag_start = (event.x, event.y, self.pan_x, self.pan_y)
         self._has_dragged = False
         self.config(cursor="fleur")
@@ -728,6 +791,17 @@ class CanvasCommon:
             self.set_view_layer(target)
 
 
+    def _pin_reach_px(self, shape, w: int, h: int) -> float:
+        """Click/hover reach of one pin in px: at least PIN_CLICK_RADIUS_PX,
+        and at least the drawn pad radius, so any point inside a pad ring
+        picks that pad (not just its centre)."""
+        floor = max(0.8, 1.2 * (getattr(self, "zoom", 1.0) ** 0.35))
+        pad = self._pad_radius_px(self._pad_pitch(shape),
+                                  self._px_per_unit(w, h), floor,
+                                  self.PAD_PITCH_FRAC_ALL)
+        return max(float(self.PIN_CLICK_RADIUS_PX), pad)
+
+
     def _find_pin_at(
         self, comp: Component, shape: Any, cx: int, cy: int
     ) -> Optional[str]:
@@ -735,13 +809,13 @@ class CanvasCommon:
         theta = math.radians(comp.rotation)
         ct, st = math.cos(theta), math.sin(theta)
         best_pin: Optional[str] = None
-        best_dist = self.PIN_CLICK_RADIUS_PX
+        reach = self._pin_reach_px(shape, w, h)
+        best_dist = reach
         for pin_name, dx, dy in shape.pins:
             wx = comp.x + dx * ct - dy * st
             wy = comp.y + dx * st + dy * ct
             sx, sy = self._project(wx, wy, w, h)
-            if abs(sx - cx) > self.PIN_CLICK_RADIUS_PX or \
-                    abs(sy - cy) > self.PIN_CLICK_RADIUS_PX:
+            if abs(sx - cx) > reach or abs(sy - cy) > reach:
                 continue
             d = ((sx - cx) ** 2 + (sy - cy) ** 2) ** 0.5
             if d < best_dist:
@@ -1040,6 +1114,106 @@ class CanvasCommon:
     PAD_NAME_MIN_R = 7.0     # ... and from which the pin name is shown
     PAD_RING_COLOR = "#d0d0d0"
 
+    # ---- pin hover tooltip ----------------------------------------------
+
+    HOVER_DELAY_MS = 40
+    HOVER_MAX_ROWS = 10
+
+    def _pin_net_lookup(self) -> Dict[Tuple[str, str], str]:
+        cache = getattr(self, "_pin_net_cache", None)
+        if cache is not None and cache[0] == id(self.board):
+            return cache[1]
+        m: Dict[Tuple[str, str], str] = {}
+        for net, pins in (getattr(self.board, "signals", None) or {}).items():
+            for refdes, pin in pins:
+                m[(refdes, pin)] = net
+        self._pin_net_cache = (id(self.board), m)
+        return m
+
+    def _schedule_hover(self, x: int, y: int) -> None:
+        if self._tab_closed or not self._tab_active:
+            return
+        self._hover_xy = (x, y)
+        job = getattr(self, "_hover_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+        self._hover_job = self.after(self.HOVER_DELAY_MS, self._eval_hover)
+
+    def _hide_hover(self) -> None:
+        job = getattr(self, "_hover_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+            self._hover_job = None
+        tip = getattr(self, "_pin_tip", None)
+        if tip is not None:
+            tip.hide()
+        self._hover_key = None
+
+    def _hover_hit(self, x: int, y: int) -> Optional[Tuple[str, str]]:
+        if self._show_all_pins:
+            hit = self._find_any_pin_hit(x, y)
+            if hit is not None:
+                return hit[0], hit[1]
+        refdes = self._selected_refdes
+        comp = self.board.components.get(refdes) if refdes else None
+        if comp is not None and comp.layer == self._view_layer:
+            shape = self.board.shapes.get(comp.shape)
+            if shape:
+                pin = self._find_pin_at(comp, shape, x, y)
+                if pin is not None:
+                    return refdes, pin
+        return None
+
+    def _eval_hover(self) -> None:
+        self._hover_job = None
+        if (self._tab_closed or not self._tab_active
+                or self._drag_start is not None or self._measure_mode):
+            self._hide_hover()
+            return
+        x, y = getattr(self, "_hover_xy", (0, 0))
+        try:
+            hit = self._hover_hit(x, y)
+        except Exception:
+            hit = None
+        tip = getattr(self, "_pin_tip", None)
+        if hit is None:
+            self._hide_hover()
+            return
+        if tip is None:
+            tip = self._pin_tip = _PinTooltip(self)
+        if hit == getattr(self, "_hover_key", None) and tip.visible:
+            return
+        self._hover_key = hit
+        refdes, pin = hit
+        comp = self.board.components.get(refdes)
+        shape = self.board.shapes.get(comp.shape) if comp else None
+        nets = self._pin_net_lookup()
+        rows = [(str(nm), nets.get((refdes, str(nm)), "")) for nm, _dx, _dy
+                in (shape.pins if shape else [])]
+        cur = next((i for i, r in enumerate(rows) if r[0] == pin), 0)
+        lo = max(0, min(cur - self.HOVER_MAX_ROWS // 2,
+                        len(rows) - self.HOVER_MAX_ROWS))
+        window = rows[lo:lo + self.HOVER_MAX_ROWS]
+        lines = [
+            f"{'▶' if nm == pin else ' '} {nm}: {net or '-'}"
+            for nm, net in window
+        ]
+        if lo > 0:
+            lines.insert(0, "  ...")
+        if lo + self.HOVER_MAX_ROWS < len(rows):
+            lines.append("  ...")
+        info = (comp.device if comp and comp.device else "—")
+        body = (f" Pin: {pin}\n Net: {nets.get((refdes, pin), '-')}\n"
+                f" Info: {info}\n" + "─" * 22 + "\n" + "\n".join(lines))
+        tip.show(self.winfo_pointerx(), self.winfo_pointery(), refdes, body)
+
+
     def _pad_pitch(self, shape) -> Optional[float]:
         """Pitch used to size pads: the pin pitch, but never more than
         the footprint body's short side, so the two pads of a resistor
@@ -1071,6 +1245,22 @@ class CanvasCommon:
         except (AttributeError, TypeError):
             pass
         return out
+
+    def _pad_name_px(self, shape, pin_r: float) -> Optional[int]:
+        """Font px for the pin name inside a ring of radius pin_r, sized for
+        this footprint's LONGEST pin name (so '259' fits as well as '1'),
+        or None when it would be unreadable."""
+        if pin_r < self.PAD_NAME_MIN_R:
+            return None
+        cached = getattr(shape, "_max_pin_name_len", None)
+        if cached is None:
+            cached = max((len(str(p[0])) for p in shape.pins), default=1)
+            try:
+                shape._max_pin_name_len = cached
+            except (AttributeError, TypeError):
+                pass
+        return fit_label_font("0" * max(1, cached), 2 * pin_r, 2 * pin_r,
+                              6, 14)
 
     @staticmethod
     def _pad_radius_px(pitch, ppu: float, floor: float,
@@ -1153,12 +1343,18 @@ class CanvasCommon:
         if ppu <= 0:
             return None
         wx_click, wy_click = self._unproject(cx, cy)
-        r_px = self.PIN_CLICK_RADIUS_PX
-        r_world = r_px / ppu
         max_pins = self._overlay_budget(entry, w, h, ppu)[2]
         best: Optional[Tuple[str, str, float]] = None
-        best_d = r_px
+        best_d = float("inf")
+        floor = max(0.8, 1.2 * (getattr(self, "zoom", 1.0) ** 0.35))
+        base_r = float(self.PIN_CLICK_RADIUS_PX)
         for c, shape, minx, miny, maxx, maxy, pitch, n in entry["comps"]:
+            # Reach = the pad's drawn radius (never below the base click
+            # radius), so clicking anywhere inside a ring picks that pad.
+            r_px = max(base_r, self._pad_radius_px(
+                self._pad_pitch(shape), ppu, floor,
+                self.PAD_PITCH_FRAC_ALL))
+            r_world = r_px / ppu
             if (wx_click < minx - r_world or wx_click > maxx + r_world
                     or wy_click < miny - r_world or wy_click > maxy + r_world):
                 continue
@@ -1175,7 +1371,7 @@ class CanvasCommon:
                 if abs(ddx) > r_px or abs(ddy) > r_px:
                     continue
                 d = (ddx * ddx + ddy * ddy) ** 0.5
-                if d < best_d:
+                if d <= r_px and d < best_d:
                     best_d = d
                     best = (c.refdes, pin_name, d)
         return best
@@ -1439,6 +1635,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
         # measurement live-preview when one endpoint is already placed.
         # Cheap when measure mode is off (just a None check + return).
         self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda e: self._hide_hover(), add="+")
 
 
     def set_measure_mode(self, on: bool) -> None:
@@ -1467,6 +1664,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
 
 
     def _on_motion(self, event: tk.Event) -> None:
+        self._schedule_hover(event.x, event.y)
         if not self._measure_mode or len(self._measure_pts) != 1:
             return
         wx, wy = self._unproject(event.x, event.y)
@@ -2340,8 +2538,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
             pin_r = pad_r(self._pad_pitch(shape), ppu, pin_floor,
                           self.PAD_PITCH_FRAC_ALL)
             big = pin_r >= self.PAD_RING_MIN_R
-            name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
-                       if pin_r >= self.PAD_NAME_MIN_R else None)
+            name_px = self._pad_name_px(shape, pin_r)
             theta = math.radians(c.rotation)
             ct, st = math.cos(theta), math.sin(theta)
             for pin_name, dx, dy in shape.pins:
@@ -2375,8 +2572,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                                     self._px_per_unit(w, h), floor,
                                     self.PAD_PITCH_FRAC_ALL)
         ring = pin_r >= self.PAD_RING_MIN_R
-        name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
-                   if pin_r >= self.PAD_NAME_MIN_R else None)
+        name_px = self._pad_name_px(shape, pin_r)
         for pin_name, dx, dy in shape.pins:
             sx, sy = self._project(c.x + dx * ct - dy * st,
                                    c.y + dx * st + dy * ct, w, h)
@@ -2625,6 +2821,7 @@ if _GL_AVAILABLE:
             self.bind("<B1-Motion>", self._on_drag)
             self.bind("<ButtonRelease-1>", self._on_release)
             self.bind("<Motion>", self._on_motion)
+            self.bind("<Leave>", lambda e: self._hide_hover(), add="+")
 
 
         def set_selected_net(self, net_name: Optional[str]) -> None:
@@ -3761,7 +3958,7 @@ if _GL_AVAILABLE:
                     continue
                 if maxx < rx0 or minx > rx1 or maxy < ry0 or miny > ry1:
                     continue
-                size = fit_label_font("00", 2 * r, 2 * r, 6, 14)
+                size = self._pad_name_px(shape, r)
                 font = None
                 if size:
                     font = fonts.get(size)
@@ -3798,8 +3995,7 @@ if _GL_AVAILABLE:
                                         self._px_per_unit(w, h), floor,
                                         self.PAD_PITCH_FRAC_ALL)
             ring_on = pin_r >= self.PAD_RING_MIN_R
-            name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
-                       if pin_r >= self.PAD_NAME_MIN_R else None)
+            name_px = self._pad_name_px(shape, pin_r)
 
             ring = _skia.Paint()
             ring.setAntiAlias(True)
@@ -4663,6 +4859,7 @@ if _GL_AVAILABLE:
 
 
         def _on_motion(self, event: tk.Event) -> None:
+            self._schedule_hover(event.x, event.y)
             if not self._measure_mode or len(self._measure_pts) != 1:
                 return
             wx, wy = self._unproject(event.x, event.y)

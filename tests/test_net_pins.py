@@ -65,3 +65,20 @@ def test_net_pin_groups_by_footprint():
     c.units_per_mm = lambda: 1.0
     groups = c._net_pin_groups()
     assert sorted(len(g[1]) for g in groups) == [1, 3]
+
+
+def test_pad_name_px_uses_longest_pin_name():
+    from types import SimpleNamespace as NS
+    c = _canvas(_board(1))
+    short = NS(pins=[("1", 0, 0), ("2", 5, 0)])
+    long_ = NS(pins=[("1", 0, 0), ("259", 5, 0)])
+    a = c._pad_name_px(short, 8.0)
+    b = c._pad_name_px(long_, 8.0)
+    assert a is not None and b is not None and b < a
+    assert c._pad_name_px(short, 3.0) is None      # ring too small
+
+
+def test_pin_net_lookup_maps_every_pin():
+    c = _canvas(_board(3))
+    m = c._pin_net_lookup()
+    assert m[("C1", "1")] == "GND" and m[("B1", "1")] == "GND"

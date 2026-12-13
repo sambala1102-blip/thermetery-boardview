@@ -383,6 +383,17 @@ class AllPinsTests(unittest.TestCase):
         self.assertFalse(cv._all_pins_visible(1000, 1000))
         self.assertIsNone(cv._find_any_pin_at(100, 120))
 
+    def test_click_anywhere_inside_a_pad_ring_picks_the_pad(self):
+        cv = _StubCanvas(_sliver_board())
+        cv.zoom = 1.0
+        cv.scale = 3.0                  # pad ring ~21 px, base reach is 10
+        cv.set_show_all_pins(True)
+        # R1 pin "1" is at world (100, 120) -> screen (300, 360).
+        hit = cv._find_any_pin_hit(300 + 18, 360 + 4)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[:2], ("R1", "1"))
+        self.assertIsNone(cv._find_any_pin_hit(300 + 25, 360 + 5))
+
     def test_zoom_gate_uses_median_pitch(self):
         cv = _StubCanvas(_sliver_board())
         cv.set_show_all_pins(True)

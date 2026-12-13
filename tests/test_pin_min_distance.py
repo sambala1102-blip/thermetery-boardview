@@ -19,7 +19,7 @@ def test_matches_brute_force_on_irregular_grid():
             for i in range(120)]
     pitch = pin_pitch(pins)
     eps = max(max(p[1] for p in pins) - min(p[1] for p in pins),
-              max(p[2] for p in pins) - min(p[2] for p in pins)) * 0.01
+              max(p[2] for p in pins) - min(p[2] for p in pins)) * 0.001
     brute = min(d for d in (math.dist(a[1:], b[1:])
                             for a, b in itertools.combinations(pins, 2))
                 if d > eps)
@@ -29,3 +29,10 @@ def test_matches_brute_force_on_irregular_grid():
 def test_degenerate():
     assert pin_min_distance([("1", 0, 0)], 5.0) is None
     assert pin_min_distance(_row(3, 1.0), None) is None
+
+
+def test_tight_rows_below_one_percent_of_extent_still_count():
+    # DIMM-like: 120 pads 0.5 units apart on a 60-unit row (0.8 %).
+    pins = _row(120, 0.5) + _row(120, 0.5, y=6.0)
+    pitch = pin_pitch(pins)
+    assert abs(pin_min_distance(pins, pitch) - 0.5) < 1e-9
