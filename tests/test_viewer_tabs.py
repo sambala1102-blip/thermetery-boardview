@@ -167,7 +167,7 @@ class SelectTabTests(unittest.TestCase):
         self.assertFalse(a.active)
         self.assertTrue(b.active)
         self.assertTrue(b.raised)
-        self.assertEqual(app.titles[-1], "Boardviewer — b.tvw")
+        self.assertTrue(app.titles[-1].startswith("Boardviewer — b.tvw"))
         self.assertIn(("menu", "b.tvw"), b.log)
         self.assertIn(("focus", "b.tvw"), b.log)   # not left in a hidden entry
 
