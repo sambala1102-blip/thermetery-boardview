@@ -522,6 +522,8 @@ def parse(path: Path) -> BoardModel:
             ))
         current_route_lines = []
 
+    mirrored_refdes: set = set()
+
     def _flush_component():
         nonlocal current_component
         if current_component is not None and current_component.refdes:
@@ -583,6 +585,11 @@ def parse(path: Path) -> BoardModel:
                     pass
             elif kw == "SHAPE" and len(tokens) >= 2:
                 current_component.shape = tokens[1]
+                # "SHAPE <name> MIRRORY FLIP": the footprint is defined for
+                # the top side and must be mirrored (x -> -x) BEFORE the
+                # rotation when placed on the bottom.
+                if any(t.upper() == "MIRRORY" for t in tokens[2:]):
+                    mirrored_refdes.add(current_component.refdes)
             elif kw == "DEVICE" and len(tokens) >= 2:
                 current_component.device = tokens[1]
 
@@ -681,6 +688,7 @@ def parse(path: Path) -> BoardModel:
     # Unflattened, all components stack at the origin and nothing renders.
     # See `_normalize_flattened_components` for the detection rule.
     _normalize_flattened_components(model)
+    _apply_mirrored_shapes(model, mirrored_refdes)
 
     # Lazily attach a topology loader if there's any route data. The
     # heavy work (TraceGraph build) happens on first `model.topology`
@@ -690,6 +698,33 @@ def parse(path: Path) -> BoardModel:
             model, tracks_widths, routes,
         )
     return model
+
+
+def _apply_mirrored_shapes(model: "BoardModel", refdes_set) -> int:
+    """Give every component flagged `MIRRORY` its own mirrored copy of the
+    shape (pin x negated, outline mirrored), named "<shape>@MY". Shapes are
+    shared between top and bottom parts, so a copy is made once per shape.
+    Rotation is then applied as usual (mirror first, rotate second)."""
+    n = 0
+    for refdes in refdes_set:
+        comp = model.components.get(refdes)
+        if comp is None or not comp.shape or comp.shape.endswith("@MY"):
+            continue
+        shape = model.shapes.get(comp.shape)
+        if shape is None:
+            continue
+        name = comp.shape + "@MY"
+        if name not in model.shapes:
+            bb = shape.bbox_override
+            model.shapes[name] = Shape(
+                name=name,
+                pins=[(pn, -x, y) for pn, x, y in shape.pins],
+                bbox_override=(None if bb is None
+                               else (-bb[2], bb[1], -bb[0], bb[3])),
+            )
+        comp.shape = name
+        n += 1
+    return n
 
 
 def _normalize_flattened_components(model: "BoardModel") -> int:
