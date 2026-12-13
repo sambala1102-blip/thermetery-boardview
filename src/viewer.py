@@ -38,6 +38,7 @@ from .parsers.boardview import BoardModel, parse as parse_board, FZKeyError
 from .app_common import (ConfigStore, check_native_dlls,
                          surface_model_warnings)
 from .board_canvas import available_layers_for, make_board_canvas
+from .build_info import BUILD
 from .runtime_paths import config_path, key_path
 from .tab_bar import TabBar
 from .ui_panels import AutocompleteEntry, ComponentInfoPanel, NetInfoPanel
@@ -135,12 +136,12 @@ def _remember_info_panel_width(px: int) -> None:
 def _load_show_all_pins() -> bool:
     """Persisted "Always show pads" toggle (config key `show_all_pins`).
     Default off."""
-    return bool(_load_config().get("show_all_pins", True))
+    return bool(_load_config().get("show_all_pins_v2", True))
 
 
 def _remember_show_all_pins(on: bool) -> None:
     config = _load_config()
-    config["show_all_pins"] = bool(on)
+    config["show_all_pins_v2"] = bool(on)
     _save_config(config)
 
 
@@ -1062,9 +1063,10 @@ class ViewerApp(tk.Tk):
 
     @staticmethod
     def _title_for(path: Optional[Path]) -> str:
+        stamp = f"  [build {BUILD}]" if BUILD != "dev" else ""
         if path:
-            return f"Boardviewer — {path.name}"
-        return "Boardviewer"
+            return f"Boardviewer — {path.name}{stamp}"
+        return f"Boardviewer{stamp}"
 
     def _is_typing(self) -> bool:
         focus = self.focus_get()

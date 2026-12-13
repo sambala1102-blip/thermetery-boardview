@@ -121,6 +121,23 @@ def fit_label_font(text: str, box_w: float, box_h: float,
     return size if size >= min_px else None
 
 
+LABEL_BIG_PX = 36          # labels this big are drawn dimmer (like the old viewer)
+THEME_LABEL_BIG = "#8c8c8c"
+
+
+def fit_label_oriented(text: str, box_w: float, box_h: float):
+    """Like fit_label_font but also tries the text rotated 90 degrees
+    (reading bottom-to-top) for tall, narrow parts. Returns
+    (size_px, rotated) or None when neither orientation is readable."""
+    flat = fit_label_font(text, box_w, box_h)
+    rot = fit_label_font(text, box_h, box_w)
+    if flat is None and rot is None:
+        return None
+    if rot is not None and (flat is None or rot > flat):
+        return rot, True
+    return flat, False
+
+
 _LAYER_INNER_PALETTE = [
     ("#ffe45b", "#4d4418"),  # yellow
     ("#ff9a3c", "#4d2d10"),  # orange
@@ -980,7 +997,9 @@ class CanvasCommon:
     # the all-pins overlay). Both stay under 0.5 so neighbours never touch.
     PAD_PITCH_FRAC = 0.27
     PAD_PITCH_FRAC_ALL = 0.30
-    PAD_NAME_MIN_R = 7.0     # pad radius (px) from which it is a named ring
+    PAD_RING_MIN_R = 3.0     # pad radius (px) from which it is a hollow ring
+    PAD_NAME_MIN_R = 7.0     # ... and from which the pin name is shown
+    PAD_RING_COLOR = "#d0d0d0"
 
     @staticmethod
     def _pad_radius_px(pitch, ppu: float, floor: float,
@@ -1859,9 +1878,10 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                 # Auto-label big chips (>= 18 px on screen) even in normal
                 # mode so sockets, BGAs, M.2/PCIe slots are findable at
                 # any zoom.
-                auto_size = (fit_label_font(c.refdes, poly_w, poly_h)
-                             if mode == "normal" else None)
-                auto_label = auto_size is not None
+                auto_fit = (fit_label_oriented(c.refdes, poly_w, poly_h)
+                            if mode == "normal" else None)
+                auto_label = auto_fit is not None
+                auto_size, auto_rot = auto_fit if auto_fit else (None, False)
                 if mode == "normal" and max(poly_w, poly_h) >= 18:
                     # Slightly thicker outline so big chips stand out from
                     # the dot soup.
@@ -1875,11 +1895,14 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                                   else THEME_LABEL_BOTTOM)
                     # Tk: negative size = pixels (fit_label_font is in px).
                     font_size = 9 if label else -auto_size
+                    if not label and auto_size >= LABEL_BIG_PX:
+                        text_color = THEME_LABEL_BIG
                     self.create_text(
                         (x0p + x1p) / 2, (y0p + y1p) / 2,
                         text=c.refdes, anchor="center",
                         fill=text_color,
                         font=("Consolas", font_size, "bold"),
+                        angle=90 if (not label and auto_rot) else 0,
                     )
                 return
 
@@ -2283,9 +2306,9 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     not self._comp_pins_shown(pitch, n, ppu, max_pins):
                 continue
             pin_r = pad_r(pitch, ppu, pin_floor, self.PAD_PITCH_FRAC_ALL)
-            big = pin_r >= self.PAD_NAME_MIN_R
+            big = pin_r >= self.PAD_RING_MIN_R
             name_px = (fit_label_font("00", 2 * pin_r, 2 * pin_r, 6, 14)
-                       if big else None)
+                       if pin_r >= self.PAD_NAME_MIN_R else None)
             theta = math.radians(c.rotation)
             ct, st = math.cos(theta), math.sin(theta)
             for pin_name, dx, dy in shape.pins:
@@ -2295,7 +2318,7 @@ class BoardCanvasCPU(CanvasCommon, tk.Canvas):
                     continue
                 if big:
                     create_oval(sx - pin_r, sy - pin_r, sx + pin_r, sy + pin_r,
-                                fill="", outline="#ffffff", width=1)
+                                fill="", outline=self.PAD_RING_COLOR, width=1)
                     if name_px:
                         self.create_text(
                             sx, sy, text=pin_name, fill=THEME_PIN_NAME,
@@ -3280,7 +3303,7 @@ if _GL_AVAILABLE:
             idx = _np.flatnonzero(mask)
             dot_records_x: List[float] = []
             dot_records_y: List[float] = []
-            big_chip_labels: List[Tuple[str, float, float, float]] = []
+            big_chip_labels: List[Tuple[str, float, float, float, bool]] = []
 
             if idx.size > 0:
                 wxv = wx[idx]
@@ -3315,7 +3338,10 @@ if _GL_AVAILABLE:
                 dot_only = onscreen & ~draw_poly
                 # Cheap numpy pre-filter: smallest possible label is
                 # LABEL_MIN_PX tall, so skip boxes that cannot fit one.
-                big_mask = draw_poly & (poly_h_arr >= LABEL_MIN_PX / _LABEL_H_FRAC)
+                big_mask = draw_poly & (
+                    _np.maximum(poly_w_arr, poly_h_arr)
+                    >= LABEL_MIN_PX / _LABEL_H_FRAC
+                )
 
                 idx_list = idx.tolist()
                 if big_mask.any():
@@ -3329,15 +3355,15 @@ if _GL_AVAILABLE:
                     for j in big_idx:
                         poly_w_v = pw_l[j]
                         poly_h_v = ph_l[j]
-                        fs = fit_label_font(refdes_list[idx_list[j]],
-                                            poly_w_v, poly_h_v)
-                        if fs is None:
+                        fit = fit_label_oriented(refdes_list[idx_list[j]],
+                                                 poly_w_v, poly_h_v)
+                        if fit is None:
                             continue
                         big_chip_labels.append((
                             refdes_list[idx_list[j]],
                             (pmin_x_l[j] + pmax_x_l[j]) / 2,
                             (pmin_y_l[j] + pmax_y_l[j]) / 2,
-                            fs,
+                            float(fit[0]), fit[1],
                         ))
 
                 if dot_only.any():
@@ -3364,28 +3390,21 @@ if _GL_AVAILABLE:
             if big_chip_labels:
                 text_color = (label_top_fixed if view_layer == "TOP"
                               else label_bot_fixed)
-                text_paint.setColor(text_color)
-                # Cluster by font_size to reduce Font construction
-                # overhead. The set is tiny (3-4 sizes typically).
+                big_color = self._hex_to_skia(THEME_LABEL_BIG)
+                # Group by (size, rotated, big) so each Font is built once.
                 from collections import defaultdict
-                by_size: Dict[float, List[Tuple[str, float, float]]] = defaultdict(list)
-                for refdes, cx, cy, fs in big_chip_labels:
-                    by_size[round(fs, 1)].append((refdes, cx, cy))
-                for fs, items in by_size.items():
-                    font = _skia.Font(self._typeface, fs)
+                groups: Dict[Tuple[float, bool],
+                             List[Tuple[str, float, float]]] = defaultdict(list)
+                for refdes, cx, cy, fs, rot in big_chip_labels:
+                    groups[(round(fs), rot)].append((refdes, cx, cy))
+                for (fs, rot), items in groups.items():
+                    font = _skia.Font(self._typeface, float(fs))
                     font.setEdging(_skia.Font.Edging.kAntiAlias)
-                    metrics = font.getMetrics()
-                    baseline_off = -(metrics.fAscent + metrics.fDescent) / 2
+                    text_paint.setColor(big_color if fs >= LABEL_BIG_PX
+                                        else text_color)
                     for refdes, cx, cy in items:
-                        try:
-                            width = font.measureText(refdes)
-                        except Exception:
-                            width = len(refdes) * fs * 0.55
-                        blob = _skia.TextBlob.MakeFromString(refdes, font)
-                        canvas.drawTextBlob(
-                            blob, cx - width / 2, cy + baseline_off,
-                            text_paint,
-                        )
+                        self._draw_text_centered(canvas, refdes, font,
+                                                 text_paint, cx, cy, rot)
 
             # ---- Pass 2: highlighted components (rare, individual draw).
             for refdes in highlight:
@@ -3458,9 +3477,11 @@ if _GL_AVAILABLE:
                 poly_w = x1p - x0p
                 poly_h = y1p - y0p
                 if poly_w >= 3 or poly_h >= 3:
-                    auto_size = (fit_label_font(c.refdes, poly_w, poly_h)
-                                 if mode == "normal" else None)
-                    auto_label = auto_size is not None
+                    auto_fit = (fit_label_oriented(c.refdes, poly_w, poly_h)
+                                if mode == "normal" else None)
+                    auto_label = auto_fit is not None
+                    auto_size, auto_rot = (auto_fit if auto_fit
+                                           else (None, False))
                     if mode == "normal" and max(poly_w, poly_h) >= 18:
                         outline_width = 2.0
                     path = _skia.Path()
@@ -3483,6 +3504,8 @@ if _GL_AVAILABLE:
                                           if c.layer == "TOP"
                                           else self._hex_to_skia(THEME_LABEL_BOTTOM))
                         font_size = 9.0 if want_label else float(auto_size)
+                        if not want_label and auto_size >= LABEL_BIG_PX:
+                            text_color = self._hex_to_skia(THEME_LABEL_BIG)
                         font = self._font_label
                         if abs(font.getSize() - font_size) > 0.5:
                             font = _skia.Font(self._typeface, font_size)
@@ -3491,6 +3514,7 @@ if _GL_AVAILABLE:
                         self._draw_text_centered(
                             canvas, c.refdes, font, text_paint,
                             (x0p + x1p) / 2, (y0p + y1p) / 2,
+                            rotated=bool(auto_rot and not want_label),
                         )
                     return
 
@@ -3515,10 +3539,11 @@ if _GL_AVAILABLE:
 
         def _draw_text_centered(
             self, canvas, text: str, font, paint,
-            cx: float, cy: float,
+            cx: float, cy: float, rotated: bool = False,
         ) -> None:
             """Centre the text both horizontally and vertically. Skia
-            measures by ascent/descent, so we shift cy by (asc+desc)/2."""
+            measures by ascent/descent, so we shift cy by (asc+desc)/2.
+            `rotated` draws it reading bottom-to-top about (cx, cy)."""
             blob = _skia.TextBlob.MakeFromString(text, font)
             try:
                 width = font.measureText(text)
@@ -3528,9 +3553,14 @@ if _GL_AVAILABLE:
                 width = sum(widths)
             metrics = font.getMetrics()
             baseline = cy - (metrics.fAscent + metrics.fDescent) / 2
+            if rotated:
+                canvas.save()
+                canvas.rotate(-90.0, cx, cy)
             canvas.drawTextBlob(
                 blob, cx - width / 2, baseline, paint,
             )
+            if rotated:
+                canvas.restore()
 
 
         def _draw_net_comps_gl(self, canvas, w: int, h: int) -> None:
@@ -3623,7 +3653,10 @@ if _GL_AVAILABLE:
             pin_floor = max(0.8, 1.2 * (zoom ** 0.35)) * 0.85
             paint = _skia.Paint()
             paint.setAntiAlias(True)
-            paint.setColor(self._hex_to_skia(self.ALL_PINS_COLOR))
+            dot_col = self._hex_to_skia(self.ALL_PINS_COLOR)
+            ring_col = self._hex_to_skia(self.PAD_RING_COLOR)
+            bg_col = self._hex_to_skia(self.BG)
+            paint.setColor(dot_col)
             paint.setStyle(_skia.Paint.Style.kStroke_Style)
             paint.setStrokeCap(_skia.Paint.Cap.kRound_Cap)
             canvas.save()
@@ -3637,6 +3670,24 @@ if _GL_AVAILABLE:
                                             self.PAD_PITCH_FRAC_ALL)
                 if pin_r >= self.PAD_NAME_MIN_R:
                     big_shapes[group_name] = pin_r      # ring + name pass
+                    continue
+                pts = group.get("gl_points")
+                if pts is None:
+                    pts = [_skia.Point(x, -y)
+                           for x, y in zip(group["xs"], group["ys"])]
+                    group["gl_points"] = pts
+                if pin_r >= self.PAD_RING_MIN_R:
+                    # Hollow ring = light disc with a background-coloured
+                    # disc on top: two batched drawPoints, no per-pin loop.
+                    paint.setColor(ring_col)
+                    paint.setStrokeWidth(2.0 * pin_r / effective_scale)
+                    canvas.drawPoints(
+                        _skia.Canvas.PointMode.kPoints_PointMode, pts, paint)
+                    paint.setColor(bg_col)
+                    paint.setStrokeWidth(2.0 * (pin_r - 1.0) / effective_scale)
+                    canvas.drawPoints(
+                        _skia.Canvas.PointMode.kPoints_PointMode, pts, paint)
+                    paint.setColor(dot_col)
                     continue
                 paint.setStrokeWidth(2.0 * pin_r / effective_scale)
                 pts = group.get("gl_points")
@@ -3661,7 +3712,7 @@ if _GL_AVAILABLE:
             ring.setAntiAlias(True)
             ring.setStyle(_skia.Paint.Style.kStroke_Style)
             ring.setStrokeWidth(1.0)
-            ring.setColor(self._hex_to_skia("#ffffff"))
+            ring.setColor(self._hex_to_skia(self.PAD_RING_COLOR))
             text_paint = _skia.Paint()
             text_paint.setAntiAlias(True)
             text_paint.setColor(self._hex_to_skia(THEME_PIN_NAME))

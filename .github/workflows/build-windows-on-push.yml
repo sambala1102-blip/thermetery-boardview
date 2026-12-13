@@ -40,6 +40,11 @@ jobs:
         with:
           arch: x64
 
+      - name: Đóng dấu bản build (hiện trên tiêu đề cửa sổ)
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          Set-Content -Path src/build_info.py -Encoding utf8 -Value "BUILD = `"$sha`""
+
       - name: Build (chạy luôn bộ test)
         run: |
           $env:BOARDVIEWER_BUILD_PYTHON = (Get-Command python.exe).Source
