@@ -139,18 +139,6 @@ def _load_show_all_pins() -> bool:
     return bool(_load_config().get("show_all_pins_v2", True))
 
 
-def _load_graphics_mode() -> str:
-    """"opengl" (fast, default) or "cpu" (light on memory)."""
-    mode = str(_load_config().get("graphics_mode_v1", "opengl"))
-    return mode if mode in ("opengl", "cpu") else "opengl"
-
-
-def _remember_graphics_mode(mode: str) -> None:
-    config = _load_config()
-    config["graphics_mode_v1"] = mode
-    _save_config(config)
-
-
 def _load_tooltip_on() -> bool:
     return bool(_load_config().get("tooltip_on_v1", True))
 
@@ -379,9 +367,7 @@ class BoardTab(ttk.Frame):
 
         canvas_frame = ttk.Frame(paned)
         paned.add(canvas_frame, weight=1)
-        self.canvas = make_board_canvas(
-            canvas_frame, self.board,
-            mode="cpu" if _load_graphics_mode() == "cpu" else "auto")
+        self.canvas = make_board_canvas(canvas_frame, self.board)
         self.canvas.pack(fill="both", expand=True)
 
         # The panel must NOT take its width from the tree columns inside
@@ -737,7 +723,6 @@ class BoardTab(ttk.Frame):
             f"layer: {layer_label}",
             f"components: {n_comp} ({n_top} TOP / {n_bot} BOTTOM)",
             f"nets: {n_net}",
-            f"renderer: {getattr(self.canvas, 'render_tier', 'cpu').upper()}",
         ]
         if sel:
             bits.append(f"selected: {sel}" + (f" pin {pin}" if pin else ""))
@@ -1005,19 +990,6 @@ class ViewerApp(tk.Tk):
         self.tab_bar.add_tab(tab, tab.display_name)
         self.select_tab(tab)
         return tab
-
-    def _on_graphics_choice(self) -> None:
-        """Settings > Graphics: remember the choice. A board's renderer is
-        fixed when its tab is created, so it applies to boards opened from
-        now on (close and reopen a tab to switch it)."""
-        mode = self._graphics_var.get()
-        _remember_graphics_mode(mode)
-        name = "OpenGL (fast)" if mode == "opengl" else "CPU (light)"
-        messagebox.showinfo(
-            "Graphics",
-            f"Graphics mode: {name}.\n\nIt applies to boards you open from "
-            "now on. To switch a board that is already open, close its tab "
-            "and open the file again.", parent=self)
 
     def _home_tabs(self) -> List["HomeTab"]:
         return [t for t in self.tab_bar.keys() if isinstance(t, HomeTab)]
@@ -1361,16 +1333,6 @@ class ViewerApp(tk.Tk):
         menubar.add_cascade(label="View", menu=view_menu)
 
         settings_menu = tk.Menu(menubar, tearoff=False)
-        self._graphics_var = tk.StringVar(value=_load_graphics_mode())
-        gfx_menu = tk.Menu(settings_menu, tearoff=False)
-        gfx_menu.add_radiobutton(
-            label="OpenGL (fast, more memory)", value="opengl",
-            variable=self._graphics_var, command=self._on_graphics_choice)
-        gfx_menu.add_radiobutton(
-            label="CPU (light, less memory)", value="cpu",
-            variable=self._graphics_var, command=self._on_graphics_choice)
-        settings_menu.add_cascade(label="Graphics", menu=gfx_menu)
-        settings_menu.add_separator()
         settings_menu.add_command(label="Decryption keys…",
                                   command=self._open_key_manager)
         menubar.add_cascade(label="Settings", menu=settings_menu)
