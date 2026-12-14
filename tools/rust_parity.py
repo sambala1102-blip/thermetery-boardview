@@ -27,8 +27,10 @@ def python_side(path: Path) -> dict:
     comps = []
     for refdes, c in model.components.items():
         shape = model.shapes[c.shape]
-        pins = [[n, c.x + dx, c.y + dy, sig_of.get((refdes, n))]
-                for n, dx, dy in shape.pins]
+        th = math.radians(getattr(c, "rotation", 0.0) or 0.0)
+        co, si = math.cos(th), math.sin(th)
+        pins = [[n, c.x + dx * co - dy * si, c.y + dx * si + dy * co,
+                 sig_of.get((refdes, n))] for n, dx, dy in shape.pins]
         comps.append({"refdes": refdes, "device": c.device, "x": c.x,
                       "y": c.y, "layer": c.layer, "pins": pins})
     outline = [[a[0], a[1], b[0], b[1]]
