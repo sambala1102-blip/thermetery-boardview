@@ -57,13 +57,15 @@ class TabModel:
         return self._titles[key]
 
     # -- mutation
-    def add(self, key: Hashable, title: str, *, after_current: bool = True
-            ) -> int:
+    def add(self, key: Hashable, title: str, *, after_current: bool = True,
+            at_start: bool = False) -> int:
         """Insert `key` (to the right of the current tab when asked and
         possible, else at the end). Does not change the selection."""
         if key in self._titles:
             raise ValueError("duplicate tab key")
-        if after_current and self._current is not None:
+        if at_start:
+            pos = 0
+        elif after_current and self._current is not None:
             pos = self._keys.index(self._current) + 1
         else:
             pos = len(self._keys)
@@ -182,6 +184,7 @@ class TabBar(tk.Canvas):
         self.model = TabModel()
         self._on_select = on_select
         self._on_close = on_close
+        self._pinned: set = set()
         self._offset = 0
         self._hover: Optional[Tuple[int, bool]] = None   # (index, on_close)
         self._press: Optional[Tuple[int, bool]] = None
@@ -208,9 +211,13 @@ class TabBar(tk.Canvas):
     def current(self) -> Optional[Any]:
         return self.model.current
 
-    def add_tab(self, key: Any, title: str, *, after_current: bool = True
-                ) -> None:
-        self.model.add(key, title, after_current=after_current)
+    def add_tab(self, key: Any, title: str, *, after_current: bool = True,
+                at_start: bool = False, pinned: bool = False) -> None:
+        """`pinned` tabs show no close button and ignore close requests."""
+        self.model.add(key, title, after_current=after_current,
+                       at_start=at_start)
+        if pinned:
+            self._pinned.add(key)
         self._schedule_draw()
 
     def select_tab(self, key: Any) -> None:
@@ -270,6 +277,8 @@ class TabBar(tk.Canvas):
         if idx < 0 or idx >= n:
             return None
         right = (idx + 1) * tab_w - self._offset
+        if self.model.keys[idx] in self._pinned:
+            return idx, False
         return idx, x >= right - self.CLOSE_W - 4
 
     # ---- events ----
@@ -297,7 +306,7 @@ class TabBar(tk.Canvas):
 
     def _on_middle_release(self, event: tk.Event) -> None:
         hit = self._hit(event.x, event.y)
-        if hit is not None:
+        if hit is not None and self.model.keys[hit[0]] not in self._pinned:
             self._on_close(self.model.keys[hit[0]])
 
     def _on_motion(self, event: tk.Event) -> None:
@@ -369,12 +378,16 @@ class TabBar(tk.Canvas):
                 self.create_line(x0 + 1, h - 1, x1, h - 1, fill=bg)
                 self.create_line(x0 + 1, top + 1, x1, top + 1,
                                  fill=self.ACCENT, width=2)
-            avail_text = tab_w - self.PAD_X - self.CLOSE_W - 6
+            pinned = key in self._pinned
+            avail_text = tab_w - self.PAD_X - (
+                0 if pinned else self.CLOSE_W) - 6
             label = ellipsize(self.model.title(key), avail_text,
                               self._font.measure)
             self.create_text(x0 + self.PAD_X, (h + top) // 2 + 1,
                              text=label, anchor="w", font=self._font,
                              fill=self.TEXT if selected else self.TEXT_DIM)
+            if pinned:
+                continue
             cx = x1 - self.CLOSE_W // 2 - 4
             cy = (h + top) // 2 + 1
             close_hot = (hovered and self._hover is not None

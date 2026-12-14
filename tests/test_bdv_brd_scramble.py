@@ -69,3 +69,27 @@ def test_scrambled_brd_is_decoded():
         p.write_bytes(data)
         m = boardview.parse(p)
     assert "U1" in m.components
+
+
+def test_brd2_pins_mirrored_about_board_are_repaired():
+    text = (
+        "1\r\nBRDOUT: 4 100 1000\r\n0 0\r\n100 0\r\n100 1000\r\n0 1000\r\n\r\n"
+        "NETS: 2\r\n1 GND\r\n2 VCC\r\n\r\n"
+        "PARTS: 2\r\n"
+        "U1 10 10 40 30 0 1\r\n"      # pins right where the box is
+        "CN1 10 100 40 130 2 1\r\n"   # box right, pins stored y -> H - y
+        "\r\nPINS: 4\r\n"
+        "15 15 1 1\r\n25 25 2 1\r\n"
+        "15 880 1 1\r\n25 890 2 1\r\n"
+        "\r\nNAILS: 0\r\n"
+    )
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "m.brd"
+        p.write_bytes(text.encode())
+        m = boardview.parse(p)
+    cn = m.shapes[m.components["CN1"].shape]
+    cy = m.components["CN1"].y
+    assert all(abs(y) < 30 for _n, _x, y in cn.pins), cn.pins
+    assert cy == 115.0
+    u1 = m.shapes[m.components["U1"].shape]
+    assert [round(y) for _n, _x, y in u1.pins] == [-5, 5]

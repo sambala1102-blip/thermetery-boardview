@@ -45,8 +45,9 @@ Pin names are not stored in the file, so we use sequential "1", "2",
 ... per part.
 """
 
+import re
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .gencad_parser import BoardModel, Component, Shape
 
@@ -161,6 +162,13 @@ def _parse_brd2(text: str) -> BoardModel:
     # this file. See module docstring for the two conventions.
     convention = _detect_pin_anchor_convention(parts_info, pins_all)
 
+    # Board extent from the "BRDOUT: <n> <width> <height>" header; used to
+    # repair parts whose pins were written mirrored about the board.
+    board_wh = None
+    hm = re.search(r"^BRDOUT:\s*\d+\s+(-?[\d.]+)\s+(-?[\d.]+)", text, re.M)
+    if hm:
+        board_wh = (float(hm.group(1)), float(hm.group(2)))
+
     # ---- Compose components & shapes ----
     n_pins = len(pins_all)
     prev_eop = 0
@@ -178,6 +186,8 @@ def _parse_brd2(text: str) -> BoardModel:
             eop_clamped = min(anchor, n_pins)
             my_pins = pins_all[prev_eop:eop_clamped]
             prev_eop = eop_clamped
+
+        my_pins = _repair_mirrored_pins(my_pins, p1, p2, board_wh)
 
         shape_name = f"_brd_{refdes}"
         shape = Shape(name=shape_name)
@@ -200,6 +210,38 @@ def _parse_brd2(text: str) -> BoardModel:
         model.components[refdes] = comp
 
     return model
+
+
+def _repair_mirrored_pins(
+    pins: List[Tuple[float, float, int]],
+    p1: Tuple[float, float], p2: Tuple[float, float],
+    board_wh: Optional[Tuple[float, float]],
+) -> List[Tuple[float, float, int]]:
+    """Some files store a few parts' pins mirrored about the board (y -> H-y,
+    sometimes x -> W-x) while the part box is right, so the pins land far
+    from their part. If none of a part's pins are inside its box but one of
+    the mirrored versions puts (nearly) all of them inside, use that one."""
+    if not pins or board_wh is None:
+        return pins
+    w, h = board_wh
+    x0, x1 = sorted((p1[0], p2[0]))
+    y0, y1 = sorted((p1[1], p2[1]))
+    m = 5.0
+
+    def inside(x: float, y: float) -> bool:
+        return x0 - m <= x <= x1 + m and y0 - m <= y <= y1 + m
+
+    n = len(pins)
+    if sum(inside(x, y) for x, y, _n in pins) * 2 >= n:
+        return pins
+    best = None
+    for fx, fy in ((False, True), (True, False), (True, True)):
+        flipped = [((w - x) if fx else x, (h - y) if fy else y, nid)
+                   for x, y, nid in pins]
+        hits = sum(inside(x, y) for x, y, _n in flipped)
+        if hits * 5 >= n * 4 and (best is None or hits > best[0]):
+            best = (hits, flipped)
+    return best[1] if best else pins
 
 
 def _detect_pin_anchor_convention(

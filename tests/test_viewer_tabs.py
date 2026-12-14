@@ -266,12 +266,13 @@ class CloseTabTests(unittest.TestCase):
         self.assertIsInstance(app.current_tab, viewer.HomeTab)
         self.assertEqual(len(app.tab_bar.keys()), 1)
 
-    def test_closing_the_recent_files_page_quits(self):
+    def test_recent_files_page_cannot_be_closed(self):
         app = _App()
         home = app._make_home()
         app.select_tab(home)
         app.close_tab(home)
-        self.assertEqual(app.quit_called, 1)
+        self.assertEqual(app.quit_called, 0)
+        self.assertIn(home, app.tab_bar.model)
 
     def test_closing_current_shows_right_neighbour_and_frees_tab(self):
         app = _App()

@@ -166,7 +166,26 @@ class AutocompleteEntry(ttk.Frame):
             candidates = []
         if candidates:
             self._show_popup(candidates)
+            self._select_current_in_list(candidates)
             self.entry.focus_set()
+
+    def _select_current_in_list(self, candidates: List[str]) -> None:
+        """Reopening the list keeps the name already chosen: highlight it
+        and scroll so it is visible, instead of jumping back to the top."""
+        current = self.get().strip()
+        lb = self._listbox
+        if not current or lb is None:
+            return
+        try:
+            idx = candidates.index(current)
+        except ValueError:
+            return
+        lb.selection_clear(0, "end")
+        lb.selection_set(idx)
+        lb.activate(idx)
+        lb.see(idx)
+        # Put the chosen row near the top of the visible window.
+        lb.yview(max(0, idx - 2))
 
     def _hide_popup(self) -> None:
         if self._popup is not None and self._popup.winfo_exists():

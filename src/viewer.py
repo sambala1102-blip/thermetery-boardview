@@ -842,7 +842,8 @@ class HomeTab(ttk.Frame):
 class ViewerApp(tk.Tk):
     """The window: menu, tab strip and the stack of `BoardTab`s. Opening a
     board always adds a tab (or jumps to it when it is already open);
-    closing the last board shows the Recent Files page; closing that quits."""
+    the Recent Files page is the permanent first tab; closing the last
+    board switches to it instead of quitting."""
 
     def __init__(self, board: BoardModel, board_path: Optional[Path] = None):
         super().__init__()
@@ -918,6 +919,7 @@ class ViewerApp(tk.Tk):
 
         self._dnd_ready = self._enable_drag_and_drop()
 
+        self._ensure_home()
         self.add_board_tab(board, board_path)
         self._fit_window_to_toolbar()
         if board_path:
@@ -983,27 +985,25 @@ class ViewerApp(tk.Tk):
         tab.grid(row=0, column=0, sticky="nsew")
         self.tab_bar.add_tab(tab, tab.display_name)
         self.select_tab(tab)
-        self._drop_home_tab()
         return tab
 
     def _home_tabs(self) -> List["HomeTab"]:
         return [t for t in self.tab_bar.keys() if isinstance(t, HomeTab)]
 
-    def _drop_home_tab(self) -> None:
-        """A board is open: the Recent Files page is no longer needed."""
-        for home in self._home_tabs():
-            if len(self.tab_bar.model) > 1:
-                self.close_tab(home)
-
-    def _show_home(self) -> None:
+    def _ensure_home(self) -> "HomeTab":
+        """The Recent Files page is always the first tab (it has no close
+        button). Created on first use."""
         home = self._home_tabs()
         if home:
-            self.select_tab(home[0])
-            return
+            return home[0]
         tab = HomeTab(self.tab_host, self)
         tab.grid(row=0, column=0, sticky="nsew")
-        self.tab_bar.add_tab(tab, tab.display_name)
-        self.select_tab(tab)
+        self.tab_bar.add_tab(tab, tab.display_name, at_start=True,
+                             pinned=True)
+        return tab
+
+    def _show_home(self) -> None:
+        self.select_tab(self._ensure_home())
 
     def _find_tab(self, path: Path) -> Optional["BoardTab"]:
         key = _path_key(path)
@@ -1064,15 +1064,15 @@ class ViewerApp(tk.Tk):
         self.select_tab(tab)
 
     def close_tab(self, tab: "BoardTab") -> None:
-        """Close one tab; closing the last board opens Recent Files, and
-        closing that page quits the program."""
+        """Close one board tab; closing the last board shows the always
+        present Recent Files page. Closing the window quits."""
         if tab not in self.tab_bar.model:
             return
-        if len(self.tab_bar.model) <= 1:
-            if isinstance(tab, HomeTab):
-                self._quit_app()
-                return
-            # Last board closed: keep the program open on Recent Files.
+        if isinstance(tab, HomeTab):
+            return                     # the Recent Files page stays
+        if sum(1 for t in self.tab_bar.keys()
+               if not isinstance(t, HomeTab)) <= 1:
+            # Last board closed: go to Recent Files (never quit).
             self._show_home()
         was_current = tab is self.current_tab
         replacement = self.tab_bar.remove_tab(tab)
