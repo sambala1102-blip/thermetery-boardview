@@ -79,6 +79,8 @@ class AutocompleteEntry(ttk.Frame):
     def set_text(self, text: str) -> None:
         self.entry.delete(0, "end")
         self.entry.insert(0, text)
+        if self._placeholder:
+            self.entry.config(foreground="")   # undo the grey placeholder
 
     def clear(self) -> None:
         self.entry.delete(0, "end")
@@ -137,6 +139,11 @@ class AutocompleteEntry(ttk.Frame):
             self._listbox.config(yscrollcommand=sb.set)
             sb.pack(side="right", fill="y")
             self._listbox.pack(side="left", fill="both", expand=True)
+            # Dragging the scrollbar moves focus into the popup; without
+            # this the 150 ms focus-out check closes the list mid-drag.
+            self._dragging = False
+            sb.bind("<ButtonPress-1>", self._on_sb_press, add="+")
+            sb.bind("<ButtonRelease-1>", self._on_sb_release, add="+")
             self._listbox.bind("<Button-1>", self._on_listbox_click)
             self._listbox.bind("<Double-Button-1>", self._on_listbox_click)
             self._listbox.bind("<Return>", self._on_listbox_return)
@@ -200,13 +207,29 @@ class AutocompleteEntry(ttk.Frame):
         if self._placeholder and not self.entry.get():
             self._show_placeholder()
 
+    def _on_sb_press(self, _evt: tk.Event) -> None:
+        self._dragging = True
+
+    def _on_sb_release(self, _evt: tk.Event) -> None:
+        self._dragging = False
+        try:
+            self.entry.focus_set()     # keep typing / Return working
+        except tk.TclError:
+            pass
+
     def _maybe_hide(self) -> None:
+        if getattr(self, "_dragging", False):
+            return
         try:
             cur = self.focus_get()
         except Exception:
             cur = None
         if cur is self.entry or cur is self._listbox:
             return
+        popup = self._popup
+        if (cur is not None and popup is not None
+                and str(cur).startswith(str(popup))):
+            return          # focus is on the popup's own scrollbar
         self._hide_popup()
 
     def _on_down(self, _evt: tk.Event) -> str:

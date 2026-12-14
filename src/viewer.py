@@ -482,6 +482,8 @@ class BoardTab(ttk.Frame):
 
     def _on_canvas_select(self, refdes: Optional[str]) -> None:
         if refdes:
+            # The picked part's name goes into the Component box.
+            self.comp_search.set_text(refdes)
             self.comp_panel.show_component(refdes)
             self.info_tabs.select(self.comp_panel)
         else:
@@ -519,6 +521,8 @@ class BoardTab(ttk.Frame):
         if refdes and pin:
             net = self.net_for_pin(refdes, pin)
             if net:
+                # ...and the picked pin's net name goes into the Net box.
+                self.net_search.set_text(net)
                 self.canvas.set_selected_net(net)
                 self.net_panel.show_net(net, focus_pin=(refdes, pin))
             else:
