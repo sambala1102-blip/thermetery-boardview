@@ -5046,7 +5046,8 @@ def _gl_probe_cached() -> bool:
     return _GL_PROBE_RESULT
 
 def make_board_canvas(parent: tk.Misc, board: BoardModel, *,
-                      force_cpu_env: str = "BOARDVIEWER_FORCE_CPU", **kw):
+                      force_cpu_env: str = "BOARDVIEWER_FORCE_CPU",
+                      mode: str = "auto", **kw):
     """Pick the best available rendering backend at startup.
 
     Tier 1: Skia GL (pyopengltk OpenGLFrame). Probed by trying to
@@ -5059,11 +5060,15 @@ def make_board_canvas(parent: tk.Misc, board: BoardModel, *,
     by default; the walker passes WALKER_FORCE_CPU) to 1 to skip
     Tier 1 entirely (useful when debugging GL renderer issues).
 
+    `mode="cpu"` (the app's Settings > Graphics choice) skips Tier 1 too:
+    no OpenGL context per tab, so it needs less memory.
+
     Returns a BoardCanvas-shaped widget either way. The widget reports
     its tier via .render_tier (str: 'gl' or 'cpu') for diagnostic /
     status-bar use.
     """
-    force_cpu = os.environ.get(force_cpu_env, "").strip() in ("1", "true", "yes")
+    force_cpu = (mode == "cpu" or os.environ.get(force_cpu_env, "").strip()
+                 in ("1", "true", "yes"))
     if not force_cpu and _gl_probe_cached():
         try:
             widget = BoardCanvasGL(parent, board, **kw)  # type: ignore[misc]
