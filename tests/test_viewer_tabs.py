@@ -53,6 +53,10 @@ class _Tab:
         self.shut = True
 
 
+class _HomeStub(_Tab, viewer.HomeTab):
+    """A fake tab that passes isinstance(..., HomeTab)."""
+
+
 class _Bar:
     """Real TabModel behind the TabBar API the app uses."""
 
@@ -106,6 +110,18 @@ class _App:
 
     def title(self, text):
         self.titles.append(text)
+
+    home_shown = 0
+
+    def _make_home(self):
+        home = _Tab("Recent Files")
+        home.__class__ = _HomeStub
+        self.tab_bar.model.add(home, "Recent Files")
+        return home
+
+    def _show_home(self):
+        self.home_shown += 1
+        self.select_tab(self._make_home())
 
     def _quit_app(self):
         self.quit_called += 1
@@ -239,13 +255,23 @@ class FocusGuardTests(unittest.TestCase):
 
 
 class CloseTabTests(unittest.TestCase):
-    def test_closing_the_last_tab_quits(self):
+    def test_closing_the_last_board_shows_recent_files_not_quit(self):
         app = _App()
         (a,) = app.seed("a.tvw")
         app.select_tab(a)
         app.close_tab(a)
+        self.assertEqual(app.quit_called, 0)
+        self.assertEqual(app.home_shown, 1)
+        self.assertTrue(a.shut)
+        self.assertIsInstance(app.current_tab, viewer.HomeTab)
+        self.assertEqual(len(app.tab_bar.keys()), 1)
+
+    def test_closing_the_recent_files_page_quits(self):
+        app = _App()
+        home = app._make_home()
+        app.select_tab(home)
+        app.close_tab(home)
         self.assertEqual(app.quit_called, 1)
-        self.assertFalse(a.shut)
 
     def test_closing_current_shows_right_neighbour_and_frees_tab(self):
         app = _App()

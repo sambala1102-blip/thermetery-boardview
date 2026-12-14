@@ -53,7 +53,12 @@ class AutocompleteEntry(ttk.Frame):
         self._suppress_update = False
 
         self.entry = ttk.Entry(self, width=width)
-        self.entry.pack(fill="x")
+        # Drop-down arrow (like a combobox): shows the full, sorted list.
+        self.drop_btn = ttk.Button(self, text="\u25be", width=2,
+                                   takefocus=False,
+                                   command=self._toggle_full_list)
+        self.drop_btn.pack(side="right", padx=(1, 0))
+        self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<KeyRelease>", self._on_key_release)
         self.entry.bind("<Return>", self._on_return)
         self.entry.bind("<Down>", self._on_down)
@@ -127,7 +132,11 @@ class AutocompleteEntry(ttk.Frame):
                 self._popup, height=10, activestyle="dotbox",
                 exportselection=False,
             )
-            self._listbox.pack(fill="both", expand=True)
+            sb = ttk.Scrollbar(self._popup, orient="vertical",
+                               command=self._listbox.yview)
+            self._listbox.config(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            self._listbox.pack(side="left", fill="both", expand=True)
             self._listbox.bind("<Button-1>", self._on_listbox_click)
             self._listbox.bind("<Double-Button-1>", self._on_listbox_click)
             self._listbox.bind("<Return>", self._on_listbox_return)
@@ -140,9 +149,24 @@ class AutocompleteEntry(ttk.Frame):
         self.entry.update_idletasks()
         x = self.entry.winfo_rootx()
         y = self.entry.winfo_rooty() + self.entry.winfo_height()
-        w = max(self.entry.winfo_width(), 200)
+        w = max(self.entry.winfo_width() + self.drop_btn.winfo_width(), 200)
         self._popup.geometry(f"{w}x{self.POPUP_HEIGHT_PX}+{x}+{y}")
         self._popup.deiconify()
+
+    def _toggle_full_list(self) -> None:
+        """Arrow button: show every candidate (empty query), or close the
+        list when it is already open."""
+        if (self._popup is not None and self._popup.winfo_exists()
+                and self._popup.state() != "withdrawn"):
+            self._hide_popup()
+            return
+        try:
+            candidates = self._get_candidates("")
+        except Exception:
+            candidates = []
+        if candidates:
+            self._show_popup(candidates)
+            self.entry.focus_set()
 
     def _hide_popup(self) -> None:
         if self._popup is not None and self._popup.winfo_exists():

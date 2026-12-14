@@ -1,23 +1,10 @@
 """Keep OS open-with declarations in sync with the parser registry."""
 from pathlib import Path
-import re
 import xml.etree.ElementTree as ET
 
 from src.parsers.boardview import ALL_EXTS
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_windows_associations_cover_registered_formats():
-    script = (ROOT / "packaging/installer.iss").read_text(encoding="utf-8")
-    defaults = set(re.findall(
-        r'Subkey: "Software\\Classes\\(\.[a-z0-9]+)";.*?'
-        r"Check: CanAssociate\('(\.[a-z0-9]+)'\)", script))
-    assert defaults == {(ext, ext) for ext in ALL_EXTS}
-    open_with = set(re.findall(
-        r'Subkey: "Software\\Classes\\(\.[a-z0-9]+)\\OpenWithProgids"', script))
-    assert open_with == ALL_EXTS
-    assert '"""{app}\\ThermeteryBoardviewer.exe"" ""%1"""' in script
 
 
 def test_android_view_filter_covers_registered_formats():

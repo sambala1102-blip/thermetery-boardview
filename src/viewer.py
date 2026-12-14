@@ -432,7 +432,7 @@ class BoardTab(ttk.Frame):
     def _comp_candidates(self, query: str) -> List[str]:
         q = query.strip().upper()
         if not q:
-            return sorted(self.board.components.keys())[:200]
+            return sorted(self.board.components.keys())
         out_prefix: List[str] = []
         out_substr: List[str] = []
         for refdes in self.board.components:
@@ -448,7 +448,7 @@ class BoardTab(ttk.Frame):
     def _net_candidates(self, query: str) -> List[str]:
         q = query.strip().upper()
         if not q:
-            return sorted(self.board.signals.keys())[:200]
+            return sorted(self.board.signals.keys())
         out_prefix: List[str] = []
         out_substr: List[str] = []
         for net in self.board.signals:
@@ -743,12 +743,105 @@ class BoardTab(ttk.Frame):
         self.status.config(text="   ".join(bits))
 
 
+class HomeTab(ttk.Frame):
+    """"Recent Files" page. Shown when the last board tab is closed, so the
+    program stays open (closing this page then quits). It offers the same
+    list as the startup launcher; opening an entry replaces this page with
+    the board's own tab."""
+
+    display_name = "Recent Files"
+    board = None
+    board_path = None
+    canvas = None
+    path_key = None
+    toolbar = None
+
+    def __init__(self, parent: tk.Misc, app: "ViewerApp") -> None:
+        super().__init__(parent)
+        self.app = app
+        self._rows: List[Tuple[Path, bool]] = []
+        ttk.Label(self, text="Recent Files", foreground="#666666",
+                  font=("Segoe UI", 11)).pack(anchor="w", padx=14,
+                                              pady=(12, 6))
+        frame = ttk.Frame(self)
+        frame.pack(fill="both", expand=True, padx=14)
+        self.tree = ttk.Treeview(frame, columns=("folder",),
+                                 show="tree headings", selectmode="browse")
+        self.tree.heading("#0", text="File")
+        self.tree.heading("folder", text="Folder")
+        self.tree.column("#0", width=420, stretch=False, anchor="w")
+        self.tree.column("folder", width=420, stretch=True, anchor="w")
+        self.tree.tag_configure("missing", foreground="#9a9a9a")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        self.tree.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<Return>", lambda _e: self._open_selected())
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=14, pady=10)
+        ttk.Button(bar, text="Browse\u2026",
+                   command=app._menu_open_board).pack(side="left")
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._rows = _launcher_rows(_get_recent())
+        self.tree.delete(*self.tree.get_children())
+        first_ok = None
+        for i, (path, exists) in enumerate(self._rows):
+            iid = str(i)
+            self.tree.insert(
+                "", "end", iid=iid,
+                text=path.name if exists else f"{path.name}  (missing)",
+                values=(str(path.parent),),
+                tags=() if exists else ("missing",))
+            if exists and first_ok is None:
+                first_ok = iid
+        if first_ok is not None:
+            self.tree.selection_set(first_ok)
+            self.tree.focus(first_ok)
+
+    def _on_double_click(self, event) -> None:
+        if self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            self.tree.selection_set(iid)
+            self._open_selected()
+
+    def _open_selected(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        try:
+            path, exists = self._rows[int(sel[0])]
+        except (ValueError, IndexError):
+            return
+        if not exists:
+            messagebox.showwarning(
+                "File not found",
+                f"{path}\n\nThis recent entry no longer exists.")
+            return
+        self.app.open_board_path(path)
+
+    # The slots ViewerApp calls on every tab.
+    def set_active(self, on: bool) -> None:
+        if on:
+            self.refresh()
+
+    def _push_menu_state(self) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        self.destroy()
+
+
 # ----- Main app -----------------------------------------------------------
 
 class ViewerApp(tk.Tk):
     """The window: menu, tab strip and the stack of `BoardTab`s. Opening a
     board always adds a tab (or jumps to it when it is already open);
-    closing the last tab quits."""
+    closing the last board shows the Recent Files page; closing that quits."""
 
     def __init__(self, board: BoardModel, board_path: Optional[Path] = None):
         super().__init__()
@@ -868,7 +961,7 @@ class ViewerApp(tk.Tk):
     def _on_tab(self, action: Callable[["BoardTab"], None]) -> None:
         """Run `action(tab)` on the current tab, if there is one."""
         tab = self.current_tab
-        if tab is not None:
+        if isinstance(tab, BoardTab):
             action(tab)
 
     # ----- tabs -------------------------------------------------------------
@@ -889,7 +982,27 @@ class ViewerApp(tk.Tk):
         tab.grid(row=0, column=0, sticky="nsew")
         self.tab_bar.add_tab(tab, tab.display_name)
         self.select_tab(tab)
+        self._drop_home_tab()
         return tab
+
+    def _home_tabs(self) -> List["HomeTab"]:
+        return [t for t in self.tab_bar.keys() if isinstance(t, HomeTab)]
+
+    def _drop_home_tab(self) -> None:
+        """A board is open: the Recent Files page is no longer needed."""
+        for home in self._home_tabs():
+            if len(self.tab_bar.model) > 1:
+                self.close_tab(home)
+
+    def _show_home(self) -> None:
+        home = self._home_tabs()
+        if home:
+            self.select_tab(home[0])
+            return
+        tab = HomeTab(self.tab_host, self)
+        tab.grid(row=0, column=0, sticky="nsew")
+        self.tab_bar.add_tab(tab, tab.display_name)
+        self.select_tab(tab)
 
     def _find_tab(self, path: Path) -> Optional["BoardTab"]:
         key = _path_key(path)
@@ -917,7 +1030,8 @@ class ViewerApp(tk.Tk):
         # Focus may still sit in a widget of the tab just hidden (e.g. its
         # search box); that would also make `_is_typing` swallow shortcuts.
         try:
-            tab.canvas.focus_set()
+            if tab.canvas is not None:
+                tab.canvas.focus_set()
         except tk.TclError:
             pass
 
@@ -937,7 +1051,7 @@ class ViewerApp(tk.Tk):
 
     def _refocus_current(self) -> None:
         tab = self.current_tab
-        if tab is None:
+        if tab is None or tab.canvas is None:
             return
         try:
             tab.canvas.focus_set()
@@ -949,12 +1063,16 @@ class ViewerApp(tk.Tk):
         self.select_tab(tab)
 
     def close_tab(self, tab: "BoardTab") -> None:
-        """Close one tab; closing the last one quits the program."""
+        """Close one tab; closing the last board opens Recent Files, and
+        closing that page quits the program."""
         if tab not in self.tab_bar.model:
             return
         if len(self.tab_bar.model) <= 1:
-            self._quit_app()
-            return
+            if isinstance(tab, HomeTab):
+                self._quit_app()
+                return
+            # Last board closed: keep the program open on Recent Files.
+            self._show_home()
         was_current = tab is self.current_tab
         replacement = self.tab_bar.remove_tab(tab)
         if was_current:

@@ -58,7 +58,6 @@ jobs:
         with:
           name: ThermeteryBoardviewer-MultiTab-windows-x64
           path: |
-            release/*.exe
             release/*.zip
             release/SHA256SUMS.txt
           if-no-files-found: error

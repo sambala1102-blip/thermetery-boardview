@@ -4,7 +4,6 @@ param(
     [string]$OutputDir = "",
     [switch]$Clean,
     [switch]$SkipTests,
-    [switch]$SkipInstaller,
     [switch]$NoBootstrap
 )
 
@@ -72,7 +71,6 @@ function Clear-ReleaseOutput([string]$Path, [string]$ReleaseVersion) {
     }
     $ownedNames = @(
         "ThermeteryBoardviewer-$ReleaseVersion-windows-x64-portable.zip",
-        "ThermeteryBoardviewer-$ReleaseVersion-windows-x64-setup.exe",
         "SHA256SUMS.txt"
     )
     foreach ($name in $ownedNames) {
@@ -255,7 +253,7 @@ function Assert-ReleasePayload {
               "with embedded library archives (see packaging/README.md)."
     }
     if (Test-Path -LiteralPath (Join-Path $PayloadDir "portable.flag")) {
-        throw "The canonical installer payload unexpectedly contains portable.flag."
+        throw "The canonical payload unexpectedly contains portable.flag."
     }
 
     $forbiddenNames = @("fz_key.txt", "xzz_key.txt", "xzz_key")
@@ -434,107 +432,6 @@ function Invoke-FrozenSelfTest {
     Write-Host "$Label frozen self-test passed."
 }
 
-function Test-InnoCompiler([string]$Candidate) {
-    if (-not $Candidate -or -not (Test-Path -LiteralPath $Candidate -PathType Leaf)) {
-        return $false
-    }
-    $rawVersion = (Get-Item -LiteralPath $Candidate).VersionInfo.ProductVersion
-    $versionMatch = [regex]::Match([string]$rawVersion, '\d+\.\d+(?:\.\d+)?(?:\.\d+)?')
-    if ($versionMatch.Success) {
-        $parsedVersion = [Version]"0.0"
-        if ([Version]::TryParse($versionMatch.Value, [ref]$parsedVersion) -and
-            $parsedVersion -ge [Version]"6.7.0") {
-            return $true
-        }
-    }
-
-    # Official reproducible Inno builds expose 0.0.0.0 in Windows version
-    # resources. Their bundled revision history starts with the actual release.
-    $history = Join-Path (Split-Path -Parent $Candidate) "whatsnew.htm"
-    if (Test-Path -LiteralPath $history -PathType Leaf) {
-        $historyText = Get-Content -LiteralPath $history -Raw
-        $historyMatch = [regex]::Match($historyText, '<a name="(\d+\.\d+(?:\.\d+)?)"')
-        if ($historyMatch.Success) {
-            $historyVersion = [Version]"0.0"
-            if ([Version]::TryParse($historyMatch.Groups[1].Value, [ref]$historyVersion)) {
-                return $historyVersion -ge [Version]"6.7.0"
-            }
-        }
-    }
-    return $false
-}
-
-function Resolve-InnoCompiler {
-    $candidates = @(
-        (Join-Path $ToolsRoot "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-InnoCompiler $candidate) {
-            return $candidate
-        }
-    }
-    $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-    if ($command -and (Test-InnoCompiler $command.Source)) {
-        return $command.Source
-    }
-    if ($NoBootstrap) {
-        throw "Inno Setup was not found and -NoBootstrap disables automatic installation."
-    }
-
-    Write-Step "Bootstrapping signed Inno Setup 6.7.3"
-    New-Item -ItemType Directory -Path $ToolsRoot -Force | Out-Null
-    $download = Join-Path $ToolsRoot "innosetup-6.7.3.exe"
-    if (-not (Test-Path -LiteralPath $download -PathType Leaf)) {
-        [Net.ServicePointManager]::SecurityProtocol = `
-            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest `
-            -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe" `
-            -OutFile $download `
-            -UseBasicParsing
-    }
-    $expectedHash = "9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732"
-    $actualHash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash
-    if ($actualHash -ne $expectedHash) {
-        throw "Refusing to run Inno Setup bootstrap: SHA-256 mismatch."
-    }
-    $signature = Get-AuthenticodeSignature -LiteralPath $download
-    if ($signature.Status -ne "Valid" -or
-        $signature.SignerCertificate.Subject -notmatch "Pyrsys B\.V\.") {
-        throw "Refusing to run Inno Setup bootstrap: Authenticode validation failed ($($signature.Status))."
-    }
-    $installDir = Join-Path $ToolsRoot "Inno Setup 6"
-    Invoke-Checked -FilePath $download -Arguments @(
-        "/VERYSILENT",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART",
-        "/SP-",
-        "/PORTABLE=1",
-        "/DIR=$installDir"
-    ) | ForEach-Object { Write-Host $_ }
-    $iscc = Join-Path $installDir "ISCC.exe"
-    $bootstrapDeadline = [DateTime]::UtcNow.AddSeconds(30)
-    while (-not (Test-Path -LiteralPath $iscc -PathType Leaf) -and
-        [DateTime]::UtcNow -lt $bootstrapDeadline) {
-        Start-Sleep -Milliseconds 250
-    }
-    if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
-        if (Test-Path -LiteralPath $installDir -PathType Container) {
-            $iscc = Get-ChildItem -LiteralPath $installDir -Recurse -Filter ISCC.exe -File |
-                Select-Object -First 1 -ExpandProperty FullName
-        }
-    }
-    if (-not $iscc -or -not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
-        throw "Inno Setup bootstrap completed without producing ISCC.exe."
-    }
-    if (-not (Test-InnoCompiler $iscc)) {
-        throw "Inno Setup bootstrap produced an unsupported ISCC.exe version."
-    }
-    return $iscc
-}
-
 Refresh-ProcessPath
 Add-DiscoveredCompilerPath
 
@@ -697,25 +594,6 @@ try {
     }
 
     $artifacts = @($portableZip)
-    if (-not $SkipInstaller) {
-        Write-Step "Building per-user Windows installer"
-        $iscc = Resolve-InnoCompiler
-        $installerBase = "ThermeteryBoardviewer-$Version-windows-x64-setup"
-        $env:BOARDVIEWER_APP_VERSION = $Version
-        $env:BOARDVIEWER_NUMERIC_VERSION = $numericVersion
-        $env:BOARDVIEWER_PAYLOAD_DIR = $payload
-        $env:BOARDVIEWER_INSTALLER_OUTPUT_DIR = $OutputDir
-        $env:BOARDVIEWER_INSTALLER_BASENAME = $installerBase
-        $env:BOARDVIEWER_ICON_PATH = $iconPath
-        Invoke-Checked -FilePath $iscc -Arguments @(
-            (Join-Path $PSScriptRoot "installer.iss")
-        )
-        $installer = Join-Path $OutputDir "$installerBase.exe"
-        if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
-            throw "Installer was not created: $installer"
-        }
-        $artifacts += $installer
-    }
 
     Write-Step "Writing release checksums"
     $checksumRows = foreach ($artifact in ($artifacts | Sort-Object)) {
