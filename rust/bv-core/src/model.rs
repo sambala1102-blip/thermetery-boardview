@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 Thermetery Technology LLC
+
+//! Flat board model: three parallel arrays (components, pins, nets) and
+//! integer indices instead of one object per element. This is what keeps
+//! RAM small compared with the Python object model.
+
+pub const NO_NET: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Top,
+    Bottom,
+}
+
+impl Layer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layer::Top => "TOP",
+            Layer::Bottom => "BOTTOM",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Component {
+    pub refdes: String,
+    pub device: String,
+    /// Centre of the pin extents (file units converted to mils).
+    pub x: f64,
+    pub y: f64,
+    pub layer: Layer,
+    /// Range of this component's pins in `Board::pins`.
+    pub pin_start: u32,
+    pub pin_count: u32,
+    /// Bounding box of the pin centres: min_x, min_y, max_x, max_y.
+    pub bbox: [f64; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct Pin {
+    pub name: String,
+    /// Absolute board coordinates (mils).
+    pub x: f64,
+    pub y: f64,
+    /// Index into `Board::nets`, or `NO_NET`.
+    pub net: u32,
+    pub comp: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    pub components: Vec<Component>,
+    pub pins: Vec<Pin>,
+    pub nets: Vec<String>,
+    /// Outline segments: x1, y1, x2, y2.
+    pub outline: Vec<[f64; 4]>,
+    pub warnings: Vec<String>,
+}
+
+impl Board {
+    pub fn comp_pins(&self, c: &Component) -> &[Pin] {
+        let s = c.pin_start as usize;
+        &self.pins[s..s + c.pin_count as usize]
+    }
+
+    /// Bounding box of everything: min_x, min_y, max_x, max_y.
+    pub fn extent(&self) -> Option<[f64; 4]> {
+        let mut e: Option<[f64; 4]> = None;
+        let mut add = |x: f64, y: f64| {
+            e = Some(match e {
+                None => [x, y, x, y],
+                Some(b) => [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)],
+            });
+        };
+        for c in &self.components {
+            add(c.bbox[0], c.bbox[1]);
+            add(c.bbox[2], c.bbox[3]);
+        }
+        for s in &self.outline {
+            add(s[0], s[1]);
+            add(s[2], s[3]);
+        }
+        e
+    }
+}

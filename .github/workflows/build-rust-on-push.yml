@@ -1,0 +1,60 @@
+name: Build Rust (auto)
+
+# Tự động build bản Rust (winit + softbuffer + tiny-skia) mỗi khi có code
+# mới trên nhánh feature/rust-viewer, hoặc bấm tay: Actions > Run workflow.
+on:
+  push:
+    branches:
+      - feature/rust-viewer
+    paths:
+      - "rust/**"
+      - ".github/workflows/build-rust-on-push.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Test lõi (parser)
+        run: cargo test -p bv-core --release
+
+      - name: Build app
+        run: |
+          $env:BV_BUILD = "${{ github.sha }}".Substring(0, 7)
+          cargo build --release -p bv-app
+
+      - name: Đóng gói ZIP portable
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/thermetery-boardview-rs.exe dist/
+          Copy-Item target/release/bv-dump.exe dist/
+          Compress-Archive -Path dist/* -DestinationPath ThermeteryBoardviewer-Rust-windows-x64.zip -Force
+          (Get-Item target/release/thermetery-boardview-rs.exe).Length / 1MB
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThermeteryBoardviewer-Rust-windows-x64
+          path: rust/dist/*
+          if-no-files-found: error

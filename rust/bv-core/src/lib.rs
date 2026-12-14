@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 Thermetery Technology LLC
+
+//! Boardview core: flat model + format parsers. No UI, no dependencies.
+
+pub mod asc;
+pub mod bdv;
+pub mod dump;
+pub mod model;
+
+pub use model::{Board, Component, Layer, Pin, NO_NET};
+
+use std::path::Path;
+
+/// Open a boardview file by extension.
+pub fn load(path: &Path) -> Result<Board, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "bdv" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            bdv::parse_bytes(&data, &name)
+        }
+        other => Err(format!("{name}: format '.{other}' is not supported yet")),
+    }
+}

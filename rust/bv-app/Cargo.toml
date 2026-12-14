@@ -1,0 +1,16 @@
+[package]
+name = "bv-app"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+
+[[bin]]
+name = "thermetery-boardview-rs"
+path = "src/main.rs"
+
+[dependencies]
+bv-core = { path = "../bv-core" }
+winit = "0.30"
+softbuffer = "0.4"
+tiny-skia = "0.11"
+fontdue = "0.9"
