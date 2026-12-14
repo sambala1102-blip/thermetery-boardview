@@ -5,6 +5,8 @@
 
 pub mod asc;
 pub mod bdv;
+pub mod brd;
+pub mod gencad;
 pub mod dump;
 pub mod model;
 
@@ -26,6 +28,14 @@ pub fn load(path: &Path) -> Result<Board, String> {
         "bdv" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             bdv::parse_bytes(&data, &name)
+        }
+        "brd" | "brd2" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            brd::parse_bytes(&data, &name)
+        }
+        "cad" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            gencad::parse_bytes(&data, &name)
         }
         other => Err(format!("{name}: format '.{other}' is not supported yet")),
     }
