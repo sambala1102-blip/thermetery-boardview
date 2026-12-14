@@ -63,7 +63,7 @@ class FormatTableTests(unittest.TestCase):
         self.assertEqual(
             boardview.ALL_EXTS,
             frozenset({".cad", ".brd", ".brd2", ".bv", ".tvw", ".fz",
-                       ".pcb", ".asc"}),
+                       ".pcb", ".asc", ".bdv"}),
         )
 
     def test_parse_dispatches_directories_to_asc_parser(self):

@@ -106,11 +106,26 @@ def parse(path: Path) -> BoardModel:
             "(need parts.asc + pins.asc in the same directory)"
         )
 
-    warnings: List[str] = []
-    scale = _detect_scale(members, warnings)
+    texts = {name: _read(member) for name, member in members.items()}
+    return build_model(texts)
 
-    parts = _parse_parts(_read(members["parts"]), scale)
-    pins_by_part = _parse_pins(_read(members["pins"]), scale)
+
+def build_model(texts: Dict[str, str]) -> BoardModel:
+    """Build the model from the member files' text, keyed by member name
+    ("parts", "pins", "nails", "format"). Used for a directory of .asc
+    files and for single-file containers (.bdv). parts.asc is optional:
+    without it the layer comes from the pins.asc part headers."""
+    if "pins" not in texts:
+        raise ValueError("pins.asc data is missing")
+    warnings: List[str] = []
+    scale = _detect_scale(texts, warnings)
+
+    parts = _parse_parts(texts.get("parts", ""), scale)
+    pins_by_part = _parse_pins(texts["pins"], scale)
+    pin_layers = _parse_pin_layers(texts["pins"])
+    if "parts" not in texts:
+        for refdes in pins_by_part:
+            parts[refdes] = (0.0, 0.0, pin_layers.get(refdes, "TOP"), "")
 
     model = BoardModel()
     model.warnings = warnings                       # type: ignore[attr-defined]
@@ -138,14 +153,15 @@ def parse(path: Path) -> BoardModel:
         )
 
     # Pins for parts missing from parts.asc (defensive: keep the net data).
-    for refdes in pins_by_part.keys() - parts.keys():
-        warnings.append(f"pins.asc part {refdes!r} missing from parts.asc")
+    if "parts" in texts:
+        for refdes in pins_by_part.keys() - parts.keys():
+            warnings.append(f"pins.asc part {refdes!r} missing from parts.asc")
 
-    if "nails" in members:
-        _add_via_nails(model, _read(members["nails"]), scale)
+    if "nails" in texts:
+        _add_via_nails(model, texts["nails"], scale)
 
-    if "format" in members:
-        segs, has_arcs = _parse_outline(_read(members["format"]), scale)
+    if "format" in texts:
+        segs, has_arcs = _parse_outline(texts["format"], scale)
         model.outline_segments = segs               # type: ignore[attr-defined]
         if has_arcs:
             warnings.append(
@@ -213,14 +229,14 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _detect_scale(members: Dict[str, Path], warnings: List[str]) -> float:
+def _detect_scale(texts: Dict[str, str], warnings: List[str]) -> float:
     """File units -> mils multiplier, from the 'INCH units'/'MM units'
     header every member file carries."""
     for name in ("parts", "pins", "format"):
-        p = members.get(name)
-        if p is None:
+        text = texts.get(name)
+        if text is None:
             continue
-        head = _read(p)[:2000].upper()
+        head = text[:2000].upper()
         # Whitespace-tolerant: the format's headers are column-padded,
         # so "MM  units" style spacing must still match.
         m = re.search(r"\b(INCH|MM)\s+UNITS\b", head)
@@ -268,6 +284,16 @@ def _parse_pins(text: str, scale: float) -> Dict[str, List[Tuple[str, float, flo
         name, xs, ys, net = m.groups()
         current.append((name, float(xs) * scale, float(ys) * scale, net))
     return pins
+
+
+def _parse_pin_layers(text: str) -> Dict[str, str]:
+    """refdes -> TOP/BOTTOM from the pins.asc "Part X (T|B)" headers."""
+    out: Dict[str, str] = {}
+    for line in text.splitlines():
+        pm = _PIN_PART_RE.match(line)
+        if pm:
+            out[pm.group(1)] = "TOP" if pm.group(2) == "T" else "BOTTOM"
+    return out
 
 
 def _is_connected(net: str) -> bool:

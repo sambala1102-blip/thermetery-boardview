@@ -159,13 +159,14 @@ def _remember_show_all_pins(on: bool) -> None:
 # the startup launcher's Browse button (the launcher used to carry a
 # shorter copy that lacked *.asc).
 _BOARD_FILETYPES = [
-    ("Boardview", "*.cad *.brd *.brd2 *.bv *.tvw *.fz *.pcb *.asc"),
+    ("Boardview", "*.cad *.brd *.brd2 *.bv *.bdv *.tvw *.fz *.pcb *.asc"),
     ("GENCAD", "*.cad"),
     ("OpenBoardView ASCII", "*.brd *.brd2 *.bv"),
     ("Teboview", "*.tvw"),
     ("Allegro Extracta (ASRock / ASUS)", "*.fz"),
     ("XZZPCB (MSI / repair shops)", "*.pcb"),
     ("eM-Test Expert ICT set (pick any member)", "*.asc"),
+    ("BDV (eM-Test Expert, single file)", "*.bdv"),
     ("All files", "*.*"),
 ]
 
@@ -925,7 +926,7 @@ class ViewerApp(tk.Tk):
 
     # Boardview extensions accepted by `parse_board()`. Single source of
     # truth shared between the menu picker and the drop handler.
-    BOARD_EXTS = (".cad", ".brd", ".brd2", ".bv", ".tvw", ".fz", ".pcb", ".asc")
+    BOARD_EXTS = (".cad", ".brd", ".brd2", ".bv", ".bdv", ".tvw", ".fz", ".pcb", ".asc")
 
     # ----- views onto the current tab ---------------------------------------
 
@@ -2032,7 +2033,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("boards", nargs="*", metavar="board",
                     help="Path(s) to boardview file(s) "
-                         "(.cad/.brd/.brd2/.bv/.tvw/.fz/.pcb); each one opens "
+                         "(.cad/.brd/.brd2/.bv/.bdv/.tvw/.fz/.pcb/.asc); each one opens "
                          "in its own tab. If omitted you'll be prompted.")
     ap.add_argument("--smoke-test", action="store_true",
                     help="Initialize and exit (no mainloop)")

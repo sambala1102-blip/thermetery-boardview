@@ -29,7 +29,7 @@
                     in the URI path — file:// URIs, and content:// URIs
                     whose document id embeds the path (e.g. the
                     ExternalStorageProvider's "primary:Download/x.tvw").
-                    Covers .tvw .fz .pcb .cad .brd .brd2 .bv .asc.
+                    Covers .tvw .fz .pcb .cad .brd .brd2 .bv .asc .bdv.
                     pathPattern globs are non-greedy, so each extension gets
                     extra-dot variants to match names like "rev1.01.tvw".
                     (.asc: a lone member of a directory-shaped eM-Test set
@@ -97,6 +97,9 @@
                 <data android:pathPattern=".*\\.asc" />
                 <data android:pathPattern=".*\\..*\\.asc" />
                 <data android:pathPattern=".*\\..*\\..*\\.asc" />
+                <data android:pathPattern=".*\\.bdv" />
+                <data android:pathPattern=".*\\..*\\.bdv" />
+                <data android:pathPattern=".*\\..*\\..*\\.bdv" />
             </intent-filter>
 
             <!-- Filter 2 (see the comment above): opaque-id content://

@@ -22,6 +22,7 @@ repo.
 | Teboview — Compal / Lenovo  | `.tvw`                    | binary; auto-detected variant (Thinkpad NM-B501, etc.); connector + chip-class decoding |
 | Allegro Extracta `.fz`      | `.fz`                     | binary; ASRock = zlib-only, ASUS = RC6+zlib (needs an FZKey at `private/fz_key.txt`) |
 | XZZPCB (MSI / repair shops) | `.pcb`                    | binary, DES-encrypted; needs an XZZ key (see THIRD_PARTY_NOTICES.md) |
+| eM-Test Expert single file  | `.bdv`                    | the .asc set (format/nails/pins, sometimes parts) in one scrambled file |
 | eM-Test Expert ICT set      | `.asc` (directory)        | five-file ASCII set (`format`/`parts`/`pins`/`nails`/`nets` .asc, mid-2000s ASUS); open any member file or the directory |
 
 The loader (`src/parsers/boardview.py`) dispatches by extension and content sniff.
@@ -248,6 +249,7 @@ src/parsers/boardview.py           unified loader — one FORMATS table drives e
 src/parsers/gencad_parser.py       .cad  → BoardModel (also defines the BoardModel/Component/Shape contract)
 src/parsers/brd_parser.py          .brd / .brd2 / .bv  → BoardModel
 src/parsers/asc_parser.py          .asc directory set (eM-Test Expert ICT)  → BoardModel
+src/parsers/bdv_parser.py          .bdv single-file container of that set   → BoardModel
 src/parsers/fz_parser.py           .fz (Allegro Extracta)  → BoardModel  (RC6 pieces MIT)
 src/parsers/xzzpcb_parser.py       .pcb (XZZPCB V1.0)  → BoardModel  (port of XZZPCBFile.cpp + dhuertas/DES, MIT)
 src/parsers/tvw_parser.py          .tvw  → BoardModel; variant dispatch (Gigabyte vs Compal/Lenovo)

@@ -51,8 +51,24 @@ from typing import Dict, List, Tuple
 from .gencad_parser import BoardModel, Component, Shape
 
 
+def _deobfuscate(data: bytes) -> bytes:
+    """Some tools write the legacy BRD with every byte scrambled
+    (`~(((c >> 6) & 3) | (c << 2))`); line breaks are left as they are.
+    The file is recognised by its first line decoding to a known header."""
+    def dec(c: int) -> int:
+        return (~(((c >> 6) & 3) | ((c << 2) & 0xFF))) & 0xFF
+
+    head = bytes(dec(c) for c in data[:16])
+    if not (head.startswith(b"str_length:") or head.startswith(b"BRDOUT:")
+            or head.startswith(b"var_data:")):
+        return data
+    table = bytes(c if c in (0x0D, 0x0A) else dec(c) for c in range(256))
+    return data.translate(table)
+
+
 def parse(path: Path) -> BoardModel:
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    raw = _deobfuscate(Path(path).read_bytes())
+    text = raw.decode("utf-8", errors="replace")
     head = text[:8000]
     if "BRDOUT:" in head and ("NETS:" in head or "PARTS:" in head):
         return _parse_brd2(text)
@@ -331,8 +347,9 @@ def _parse_brd_legacy(text: str) -> BoardModel:
             xmin = ymin = -1.0
             xmax = ymax = 1.0
 
-        # type_layer bit 4 (0x10) = bottom side in OpenBoardView's BRDFile.cpp
-        layer = "BOTTOM" if (type_layer & 0x10) else "TOP"
+        # type_layer: 1 / 4..7 = top side, 2 / 8.. = bottom side (real
+        # files carry 5 and 10 for SMD parts, 1 and 2 for test points).
+        layer = "BOTTOM" if (type_layer == 2 or type_layer & 0x18) else "TOP"
 
         shape_name = f"_brd_{name}"
         shape = Shape(name=shape_name)

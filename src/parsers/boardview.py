@@ -47,6 +47,8 @@ from .fz_parser import parse as _parse_fz, FZKeyError
 from .xzzpcb_parser import parse as _parse_xzzpcb
 from .xzzpcb_parser import verify_format as _verify_xzzpcb
 from .asc_parser import parse as _parse_asc
+from .bdv_parser import looks_like_bdv as _looks_like_bdv
+from .bdv_parser import parse as _parse_bdv
 
 PathLike = Union[str, Path]
 
@@ -91,6 +93,8 @@ FORMATS: Tuple[FormatSpec, ...] = (
     FormatSpec("tvw", (".tvw",), lambda p: _parse_tvw(p)),
     FormatSpec("fz", (".fz",), lambda p, **kw: _parse_fz(p, **kw), accepts_key=True),
     FormatSpec("asc", (".asc",), lambda p: _parse_asc(p)),
+    FormatSpec("bdv", (".bdv",), lambda p: _parse_bdv(p),
+               sniff=lambda head, _text: _looks_like_bdv(head)),
 )
 
 _PARSER_BY_EXT = {ext: spec for spec in FORMATS for ext in spec.exts}
