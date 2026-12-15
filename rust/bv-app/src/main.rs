@@ -3,34 +3,25 @@
 
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
-//! Thermetery Boardview (Rust). Phase 0/1 prototype: winit window,
-//! softbuffer present, tiny-skia drawing. Pan with the left mouse button,
-//! wheel zooms at the cursor, Space = TOP/BOTTOM, M = mirror, F = fit.
-//! Open a file by passing it on the command line or dropping it on the window.
+//! Thermetery Boardview (Rust). winit window + softbuffer present +
+//! tiny-skia drawing; all UI is drawn by `app::App`.
 
-mod render;
+mod app;
+mod canvas;
+mod gfx;
 mod text;
-mod view;
 
-use render::Scene;
+use app::{App, NamedK};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
-use text::Text;
 use tiny_skia::Pixmap;
-use view::{View, WHEEL_FACTOR};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
-
-const BUILD: &str = match option_env!("BV_BUILD") {
-    Some(b) => b,
-    None => "dev",
-};
 
 struct Gfx {
     window: Rc<Window>,
@@ -38,113 +29,23 @@ struct Gfx {
     pixmap: Option<Pixmap>,
 }
 
-struct App {
+struct Shell {
     gfx: Option<Gfx>,
-    scene: Option<Scene>,
-    file_name: String,
-    view: View,
-    layer: bv_core::Layer,
-    mirror_user: bool,
-    text: Text,
+    app: Option<App>,
+    initial: Option<PathBuf>,
+    mods: ModifiersState,
     cursor: (f64, f64),
-    drag: Option<(f64, f64, f64, f64)>,
-    pending: Option<PathBuf>,
-    frame_ms: f64,
-    status: String,
+    last_title: String,
 }
 
-impl App {
-    fn new(initial: Option<PathBuf>) -> Self {
-        App {
-            gfx: None,
-            scene: None,
-            file_name: String::new(),
-            view: View::default(),
-            layer: bv_core::Layer::Top,
-            mirror_user: false,
-            text: Text::new(),
-            cursor: (0.0, 0.0),
-            drag: None,
-            pending: initial,
-            frame_ms: 0.0,
-            status: String::from("drop a .bdv file on the window"),
-        }
-    }
-
-    fn size(&self) -> (f64, f64) {
-        match &self.gfx {
-            Some(g) => {
-                let s = g.window.inner_size();
-                (s.width as f64, s.height as f64)
-            }
-            None => (1.0, 1.0),
-        }
-    }
-
-    /// Effective mirror = (view is BOTTOM) XOR user mirror, as in the Python viewer.
-    fn apply_mirror(&mut self) {
-        let (w, _) = self.size();
-        let eff = (self.layer == bv_core::Layer::Bottom) ^ self.mirror_user;
-        self.view.set_mirror(eff, w);
-    }
-
-    fn open(&mut self, path: PathBuf) {
-        let t = Instant::now();
-        match bv_core::load(&path) {
-            Ok(board) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.status = format!(
-                    "{} components, {} pins, parsed in {:.0} ms",
-                    board.components.len(),
-                    board.pins.len(),
-                    t.elapsed().as_secs_f64() * 1000.0
-                );
-                self.file_name = name;
-                self.scene = Some(Scene::new(board));
-                self.layer = bv_core::Layer::Top;
-                self.mirror_user = false;
-                self.view = View::default();
-                self.fit();
-            }
-            Err(e) => self.status = e,
-        }
-        self.update_title();
-    }
-
-    fn fit(&mut self) {
-        let (w, h) = self.size();
-        self.apply_mirror();
-        if let Some(sc) = &self.scene {
-            if let Some(ext) = sc.board.extent() {
-                self.view.fit(ext, w, h);
-            }
-        }
-    }
-
-    fn update_title(&self) {
-        if let Some(g) = &self.gfx {
-            let layer = match self.layer {
-                bv_core::Layer::Top => "TOP",
-                bv_core::Layer::Bottom => "BOTTOM",
-            };
-            g.window.set_title(&format!(
-                "Thermetery Boardview RS [{BUILD}] - {} - {layer} - {} - {:.1} ms/frame",
-                if self.file_name.is_empty() { "(no file)" } else { &self.file_name },
-                self.status,
-                self.frame_ms
-            ));
-        }
-    }
-
+impl Shell {
     fn redraw(&mut self) {
-        let Some(g) = &mut self.gfx else { return };
+        let (Some(g), Some(app)) = (self.gfx.as_mut(), self.app.as_mut()) else { return };
         let size = g.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
         };
+        app.resize(size.width, size.height, g.window.scale_factor());
         if g.surface.resize(w, h).is_err() {
             return;
         }
@@ -156,17 +57,17 @@ impl App {
             g.pixmap = Pixmap::new(size.width, size.height);
         }
         let Some(pm) = g.pixmap.as_mut() else { return };
+        app.draw(pm);
         let Ok(mut buf) = g.surface.buffer_mut() else { return };
-        let t = Instant::now();
-        match &self.scene {
-            Some(sc) => {
-                render::draw(sc, &self.view, self.layer, pm, &mut buf, &mut self.text);
-            }
-            None => buf.fill(0),
+        for (dst, px) in buf.iter_mut().zip(pm.data().chunks_exact(4)) {
+            *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
         }
-        self.frame_ms = t.elapsed().as_secs_f64() * 1000.0;
         let _ = buf.present();
-        self.update_title();
+        let t = app.title();
+        if t != self.last_title {
+            g.window.set_title(&t);
+            self.last_title = t;
+        }
     }
 
     fn request_redraw(&self) {
@@ -176,102 +77,138 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for Shell {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Thermetery Boardview RS")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0));
-        let window = match el.create_window(attrs) {
-            Ok(w) => Rc::new(w),
-            Err(_) => {
-                el.exit();
-                return;
-            }
+            .with_title("Thermetery Boardview")
+            .with_inner_size(LogicalSize::new(1500.0, 900.0));
+        let Ok(window) = el.create_window(attrs) else {
+            el.exit();
+            return;
         };
-        let context = match softbuffer::Context::new(window.clone()) {
-            Ok(c) => c,
-            Err(_) => {
-                el.exit();
-                return;
-            }
+        let window = Rc::new(window);
+        let Ok(context) = softbuffer::Context::new(window.clone()) else {
+            el.exit();
+            return;
         };
-        let surface = match softbuffer::Surface::new(&context, window.clone()) {
-            Ok(s) => s,
-            Err(_) => {
-                el.exit();
-                return;
-            }
+        let Ok(surface) = softbuffer::Surface::new(&context, window.clone()) else {
+            el.exit();
+            return;
         };
-        self.gfx = Some(Gfx { window, surface, pixmap: None });
-        if let Some(p) = self.pending.take() {
-            self.open(p);
+        let size = window.inner_size();
+        let mut app = App::new(None);
+        app.resize(size.width, size.height, window.scale_factor());
+        if let Some(p) = self.initial.take() {
+            app.open_path(p);
         }
+        self.app = Some(app);
+        self.gfx = Some(Gfx { window, surface, pixmap: None });
         self.request_redraw();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Resized(_) => {
-                self.fit();
-                self.request_redraw();
-            }
+            WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::DroppedFile(p) => {
-                self.open(p);
+                if let Some(a) = self.app.as_mut() {
+                    a.dropped(p);
+                }
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if let Some((x0, y0, ox0, oy0)) = self.drag {
-                    self.view.ox = ox0 + (position.x - x0);
-                    self.view.oy = oy0 + (position.y - y0);
-                    self.request_redraw();
+                if let Some(a) = self.app.as_mut() {
+                    a.mouse_move(position.x, position.y);
                 }
+                self.request_redraw();
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                self.drag = match state {
-                    ElementState::Pressed => {
-                        Some((self.cursor.0, self.cursor.1, self.view.ox, self.view.oy))
-                    }
-                    ElementState::Released => None,
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(a) = self.app.as_mut() {
+                    a.mouse_move(-1.0, -1.0);
+                }
+                self.request_redraw();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    MouseButton::Left => 0u8,
+                    MouseButton::Right => 1,
+                    _ => 2,
                 };
+                let (x, y) = self.cursor;
+                if let Some(a) = self.app.as_mut() {
+                    match state {
+                        ElementState::Pressed => a.mouse_down(x, y, b),
+                        ElementState::Released => {
+                            if b == 0 {
+                                a.mouse_up(x, y)
+                            }
+                        }
+                    }
+                }
+                self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                 };
+                let (x, y) = self.cursor;
                 if notches != 0.0 {
-                    self.view
-                        .zoom_at(self.cursor.0, self.cursor.1, WHEEL_FACTOR.powf(notches));
+                    if let Some(a) = self.app.as_mut() {
+                        a.wheel(x, y, notches);
+                    }
                     self.request_redraw();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let ctrl = self.mods.control_key();
+                let shift = self.mods.shift_key();
+                let named = match &event.logical_key {
+                    Key::Named(NamedKey::Enter) => Some(NamedK::Enter),
+                    Key::Named(NamedKey::Escape) => Some(NamedK::Escape),
+                    Key::Named(NamedKey::Backspace) => Some(NamedK::Backspace),
+                    Key::Named(NamedKey::Delete) => Some(NamedK::Delete),
+                    Key::Named(NamedKey::ArrowLeft) => Some(NamedK::Left),
+                    Key::Named(NamedKey::ArrowRight) => Some(NamedK::Right),
+                    Key::Named(NamedKey::ArrowUp) => Some(NamedK::Up),
+                    Key::Named(NamedKey::ArrowDown) => Some(NamedK::Down),
+                    Key::Named(NamedKey::Home) => Some(NamedK::Home),
+                    Key::Named(NamedKey::End) => Some(NamedK::End),
+                    Key::Named(NamedKey::Tab) => Some(NamedK::Tab),
+                    Key::Named(NamedKey::PageUp) => Some(NamedK::PageUp),
+                    Key::Named(NamedKey::PageDown) => Some(NamedK::PageDown),
+                    Key::Named(NamedKey::Space) => Some(NamedK::Space),
+                    Key::Named(NamedKey::F4) if ctrl => Some(NamedK::Escape),
+                    _ => None,
+                };
+                let mut text = String::new();
                 match &event.logical_key {
-                    Key::Named(NamedKey::Space) => {
-                        self.layer = match self.layer {
-                            bv_core::Layer::Top => bv_core::Layer::Bottom,
-                            bv_core::Layer::Bottom => bv_core::Layer::Top,
-                        };
-                        self.apply_mirror();
-                        self.request_redraw();
+                    Key::Character(c) => text = c.to_string(),
+                    _ => {
+                        if named.is_none() {
+                            if let Some(t) = &event.text {
+                                text = t.to_string();
+                            }
+                        }
                     }
-                    Key::Character(c) if c.eq_ignore_ascii_case("m") => {
-                        self.mirror_user = !self.mirror_user;
-                        self.apply_mirror();
-                        self.request_redraw();
-                    }
-                    Key::Character(c) if c.eq_ignore_ascii_case("f") => {
-                        self.fit();
-                        self.request_redraw();
-                    }
-                    _ => {}
                 }
+                if let Some(a) = self.app.as_mut() {
+                    if matches!(&event.logical_key, Key::Named(NamedKey::F4)) && ctrl {
+                        a.key(None, "w", true, false);
+                    } else {
+                        a.key(named, &text, ctrl, shift);
+                    }
+                    if a.quit {
+                        el.exit();
+                    }
+                }
+                self.request_redraw();
             }
             _ => {}
         }
@@ -280,11 +217,15 @@ impl ApplicationHandler for App {
 
 fn main() {
     let initial = std::env::args_os().nth(1).map(PathBuf::from);
-    let event_loop = match EventLoop::new() {
-        Ok(e) => e,
-        Err(_) => return,
-    };
+    let Ok(event_loop) = EventLoop::new() else { return };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(initial);
-    let _ = event_loop.run_app(&mut app);
+    let mut shell = Shell {
+        gfx: None,
+        app: None,
+        initial,
+        mods: ModifiersState::default(),
+        cursor: (0.0, 0.0),
+        last_title: String::new(),
+    };
+    let _ = event_loop.run_app(&mut shell);
 }
