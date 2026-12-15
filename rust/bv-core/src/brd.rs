@@ -186,6 +186,9 @@ impl Builder {
                 pin_start,
                 pin_count: c.pins.len() as u32,
                 bbox: [c.x + b[0], c.y + b[1], c.x + b[2], c.y + b[3]],
+                rot: 0.0,
+                local_bbox: Some(b),
+                poly: None,
             });
         }
         board

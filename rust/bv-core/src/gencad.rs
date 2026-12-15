@@ -280,6 +280,9 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
             pin_start,
             pin_count: n,
             bbox,
+            rot: c.rotation,
+            local_bbox: None,
+            poly: None,
         });
     }
     Ok(board)

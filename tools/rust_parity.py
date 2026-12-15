@@ -24,6 +24,11 @@ def python_side(path: Path) -> dict:
     for net, nodes in model.signals.items():
         for refdes, pin in nodes:
             sig_of[(refdes, pin)] = net
+    from src.units import shape_outline_bbox, units_per_mm_for_span
+    xs = [c.x for c in model.components.values()]
+    ys = [c.y for c in model.components.values()]
+    upm = (units_per_mm_for_span(max(max(xs) - min(xs), max(ys) - min(ys)))
+           if xs else 39.37)
     comps = []
     for refdes, c in model.components.items():
         shape = model.shapes[c.shape]
@@ -31,8 +36,16 @@ def python_side(path: Path) -> dict:
         co, si = math.cos(th), math.sin(th)
         pins = [[n, c.x + dx * co - dy * si, c.y + dx * si + dy * co,
                  sig_of.get((refdes, n))] for n, dx, dy in shape.pins]
+        poly = None
+        if shape.pins:
+            x0, y0, x1, y1 = shape.bbox()
+            if not ((x1 - x0) < 0.5 and (y1 - y0) < 0.5):
+                x0, y0, x1, y1 = shape_outline_bbox(shape, upm,
+                                                    bbox=(x0, y0, x1, y1))
+                poly = [[c.x + rx * co - ry * si, c.y + rx * si + ry * co]
+                        for rx, ry in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
         comps.append({"refdes": refdes, "device": c.device, "x": c.x,
-                      "y": c.y, "layer": c.layer, "pins": pins})
+                      "y": c.y, "layer": c.layer, "poly": poly, "pins": pins})
     outline = [[a[0], a[1], b[0], b[1]]
                for a, b in getattr(model, "outline_segments", [])]
     return {"components": comps, "outline": outline,
@@ -55,6 +68,12 @@ def diff(py: dict, rs: dict) -> list:
         for k in ("x", "y"):
             if not close(a[k], b[k]):
                 errs.append(f"{r}: {k} {a[k]} != {b[k]}")
+        pa_, pb_ = a.get("poly"), b.get("poly")
+        if (pa_ is None) != (pb_ is None):
+            errs.append(f"{r}: poly {pa_} != {pb_}")
+        elif pa_ is not None and not all(
+                close(u, v) for ra, rb in zip(pa_, pb_) for u, v in zip(ra, rb)):
+            errs.append(f"{r}: poly {pa_} != {pb_}")
         if len(a["pins"]) != len(b["pins"]):
             errs.append(f"{r}: pin count {len(a['pins'])} != {len(b['pins'])}")
             continue

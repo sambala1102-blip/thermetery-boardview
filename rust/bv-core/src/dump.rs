@@ -36,7 +36,14 @@ pub fn to_json(b: &Board) -> String {
         esc(&c.refdes, &mut o);
         o.push_str(",\"device\":");
         esc(&c.device, &mut o);
-        let _ = write!(o, ",\"x\":{},\"y\":{},\"layer\":\"{}\",\"pins\":[", c.x, c.y, c.layer.as_str());
+        let _ = write!(o, ",\"x\":{},\"y\":{},\"layer\":\"{}\",\"poly\":", c.x, c.y, c.layer.as_str());
+        match &c.poly {
+            None => o.push_str("null"),
+            Some(p) => {
+                let _ = write!(o, "[[{},{}],[{},{}],[{},{}],[{},{}]]", p[0][0], p[0][1], p[1][0], p[1][1], p[2][0], p[2][1], p[3][0], p[3][1]);
+            }
+        }
+        o.push_str(",\"pins\":[");
         for (j, p) in b.comp_pins(c).iter().enumerate() {
             if j > 0 {
                 o.push(',');

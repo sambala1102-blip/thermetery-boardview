@@ -9,6 +9,7 @@ pub mod brd;
 pub mod gencad;
 pub mod dump;
 pub mod model;
+pub mod outline;
 
 pub use model::{Board, Component, Layer, Pin, NO_NET};
 
@@ -24,7 +25,7 @@ pub fn load(path: &Path) -> Result<Board, String> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
+    let mut board = match ext.as_str() {
         "bdv" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             bdv::parse_bytes(&data, &name)
@@ -38,5 +39,7 @@ pub fn load(path: &Path) -> Result<Board, String> {
             gencad::parse_bytes(&data, &name)
         }
         other => Err(format!("{name}: format '.{other}' is not supported yet")),
-    }
+    }?;
+    board.finalize();
+    Ok(board)
 }

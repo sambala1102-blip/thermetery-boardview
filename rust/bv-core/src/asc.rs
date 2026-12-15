@@ -356,6 +356,9 @@ pub fn build_model(texts: &HashMap<String, String>) -> Result<Board, String> {
             pin_start,
             pin_count: my_pins.len() as u32,
             bbox,
+            rot: 0.0,
+            local_bbox: None,
+            poly: None,
         });
     }
 
@@ -428,6 +431,9 @@ fn add_via_nails(
             pin_start,
             pin_count: 1,
             bbox: [px, py, px, py],
+            rot: 0.0,
+            local_bbox: None,
+            poly: None,
         });
     }
 }

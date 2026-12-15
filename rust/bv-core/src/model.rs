@@ -33,8 +33,18 @@ pub struct Component {
     /// Range of this component's pins in `Board::pins`.
     pub pin_start: u32,
     pub pin_count: u32,
-    /// Bounding box of the pin centres: min_x, min_y, max_x, max_y.
+    /// Axis-aligned bounding box of the pins (or of the part box): min_x,
+    /// min_y, max_x, max_y in board coordinates. Used for culling.
     pub bbox: [f64; 4],
+    /// Rotation in degrees (pins are already absolute; this is only needed
+    /// to rebuild the body outline in the shape's own frame).
+    pub rot: f64,
+    /// Explicit part box relative to (x, y) before rotation (BRD2); when
+    /// `None` the body comes from the pin extents like Python's Shape.bbox().
+    pub local_bbox: Option<[f64; 4]>,
+    /// Body outline polygon in board coordinates, filled by
+    /// `Board::finalize`. `None` = too small, draw as a dot.
+    pub poly: Option<[[f64; 2]; 4]>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +66,8 @@ pub struct Board {
     /// Outline segments: x1, y1, x2, y2.
     pub outline: Vec<[f64; 4]>,
     pub warnings: Vec<String>,
+    /// File units per mm (mils vs centi-mils), set by `finalize`.
+    pub units_per_mm: f64,
 }
 
 impl Board {
