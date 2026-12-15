@@ -26,6 +26,8 @@ impl Layer {
 pub struct Component {
     pub refdes: String,
     pub device: String,
+    /// Footprint/shape name as shown in the panels.
+    pub shape: String,
     /// Centre of the pin extents (file units converted to mils).
     pub x: f64,
     pub y: f64,

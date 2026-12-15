@@ -272,6 +272,7 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
         let n = board.pins.len() as u32 - pin_start;
         let bbox = if n == 0 { [c.x, c.y, c.x, c.y] } else { [x0, y0, x1, y1] };
         board.components.push(Component {
+            shape: c.shape.clone(),
             refdes: c.refdes.clone(),
             device: c.device.clone(),
             x: c.x,

@@ -350,6 +350,7 @@ pub fn build_model(texts: &HashMap<String, String>) -> Result<Board, String> {
         board.components.push(Component {
             refdes: refdes.clone(),
             device: part.device.clone(),
+            shape: format!("_asc_{refdes}"),
             x: cx,
             y: cy,
             layer: part.layer,
@@ -425,6 +426,7 @@ fn add_via_nails(
         let pin_start = board.pins.len() as u32;
         board.pins.push(Pin { name: "1".to_string(), x: px, y: py, net, comp: comp_idx });
         board.components.push(Component {
+            shape: format!("_asc_nail_{nail}"),
             refdes: nail,
             device: "ICT nail (via)".to_string(),
             x: px,

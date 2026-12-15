@@ -178,6 +178,7 @@ impl Builder {
             }
             let b = c.rel_bbox;
             board.components.push(Component {
+                shape: format!("_brd_{}", c.refdes),
                 refdes: c.refdes.clone(),
                 device: String::new(),
                 x: c.x,

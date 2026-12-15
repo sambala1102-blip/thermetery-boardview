@@ -61,7 +61,7 @@ def python_side(path: Path) -> dict:
                     out = min(out, 0.97 * short)
             except Exception:
                 out = pp
-        comps.append({"pad_pitch": out or 0.0, "refdes": refdes, "device": c.device, "x": c.x,
+        comps.append({"pad_pitch": out or 0.0, "refdes": refdes, "device": c.device, "shape": c.shape, "x": c.x,
                       "y": c.y, "layer": c.layer, "poly": poly, "pins": pins})
     outline = [[a[0], a[1], b[0], b[1]]
                for a, b in getattr(model, "outline_segments", [])]
@@ -79,7 +79,7 @@ def diff(py: dict, rs: dict) -> list:
         errs.append(f"component count {len(py['components'])} != {len(rs['components'])}")
     for a, b in zip(py["components"], rs["components"]):
         r = a["refdes"]
-        for k in ("refdes", "device", "layer"):
+        for k in ("refdes", "device", "layer", "shape"):
             if a[k] != b[k]:
                 errs.append(f"{r}: {k} {a[k]!r} != {b[k]!r}")
         for k in ("x", "y"):

@@ -36,6 +36,8 @@ pub fn to_json(b: &Board) -> String {
         esc(&c.refdes, &mut o);
         o.push_str(",\"device\":");
         esc(&c.device, &mut o);
+        o.push_str(",\"shape\":");
+        esc(&c.shape, &mut o);
         let _ = write!(o, ",\"x\":{},\"y\":{},\"layer\":\"{}\",\"poly\":", c.x, c.y, c.layer.as_str());
         match &c.poly {
             None => o.push_str("null"),
