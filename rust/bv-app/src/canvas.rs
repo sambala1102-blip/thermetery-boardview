@@ -87,6 +87,7 @@ pub struct BoardView {
     pub measure_pts: Vec<(f64, f64)>,
     pub measure_hover: Option<(f64, f64)>,
     pub hover_enabled: bool,
+    pub show_all_pins: bool,
     pub w: f64,
     pub h: f64,
     proj: Proj,
@@ -144,6 +145,7 @@ impl BoardView {
             measure_pts: Vec::new(),
             measure_hover: None,
             hover_enabled: true,
+            show_all_pins: false,
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -366,6 +368,78 @@ impl BoardView {
         self.net_comp_cache = None;
     }
 
+
+    // ------------------------------------------------------------ pads overlay
+
+    const ALL_PINS_MIN_PITCH_PX: f64 = 3.0;
+    const ALL_PINS_MAX_VISIBLE: f64 = 4000.0;
+
+    /// Components whose pads the "Pads" overlay shows/accepts clicks on:
+    /// on this layer, in view, pitch resolvable, within the pin budget
+    /// (fewest-pin parts first, like `_overlay_budget`).
+    fn overlay_comps(&self) -> Vec<usize> {
+        let (w, h) = (self.w, self.h);
+        let ppu = self.ppu();
+        let mut cand: Vec<(usize, f64, f64)> = Vec::new(); // (ci, n, frac*n)
+        for (i, c) in self.board.components.iter().enumerate() {
+            if c.layer != self.layer || c.pin_count == 0 {
+                continue;
+            }
+            if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
+                continue;
+            }
+            let p0 = self.project(c.bbox[0], c.bbox[1]);
+            let p1 = self.project(c.bbox[2], c.bbox[3]);
+            let (x0, x1) = (p0.0.min(p1.0), p0.0.max(p1.0));
+            let (y0, y1) = (p0.1.min(p1.1), p0.1.max(p1.1));
+            if x1 < -8.0 || x0 > w + 8.0 || y1 < -8.0 || y0 > h + 8.0 {
+                continue;
+            }
+            let mut frac = 1.0;
+            if x1 - x0 > 0.0 {
+                frac *= ((x1.min(w) - x0.max(0.0)) / (x1 - x0)).clamp(0.0, 1.0);
+            }
+            if y1 - y0 > 0.0 {
+                frac *= ((y1.min(h) - y0.max(0.0)) / (y1 - y0)).clamp(0.0, 1.0);
+            }
+            let n = c.pin_count as f64;
+            cand.push((i, n, n * frac));
+        }
+        let total: f64 = cand.iter().map(|c| c.2).sum();
+        if total > Self::ALL_PINS_MAX_VISIBLE {
+            cand.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            let mut acc = 0.0;
+            let mut keep = Vec::new();
+            for c in cand {
+                if acc + c.2 > Self::ALL_PINS_MAX_VISIBLE {
+                    break;
+                }
+                acc += c.2;
+                keep.push(c);
+            }
+            return keep.into_iter().map(|c| c.0).collect();
+        }
+        cand.into_iter().map(|c| c.0).collect()
+    }
+
+    /// Pin under (cx, cy) among all overlay components: (component, pin).
+    fn find_overlay_pin(&self, cx: f64, cy: f64) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize)> = None;
+        let mut best_d = f64::MAX;
+        for ci in self.overlay_comps() {
+            if let Some(pi) = self.find_pin_at(ci, cx, cy) {
+                let p = &self.board.pins[pi];
+                let (sx, sy) = self.project(p.x, p.y);
+                let d = ((sx - cx).powi(2) + (sy - cy).powi(2)).sqrt();
+                if d < best_d {
+                    best_d = d;
+                    best = Some((ci, pi));
+                }
+            }
+        }
+        best
+    }
+
     // ------------------------------------------------------------ polygons
 
     fn poly_screen(&self, ci: usize) -> Option<[(f64, f64); 4]> {
@@ -546,6 +620,16 @@ impl BoardView {
                 }
             }
         }
+        if self.show_all_pins {
+            if let Some((ci, pi)) = self.find_overlay_pin(cx, cy) {
+                if self.sel_pin == Some(pi) && self.sel_comp == Some(ci) {
+                    return ClickResult::None;
+                }
+                self.sel_comp = Some(ci);
+                self.sel_pin = Some(pi);
+                return ClickResult::Pin(pi);
+            }
+        }
         match self.find_component_at(cx, cy) {
             None => {
                 self.blank_click();
@@ -721,6 +805,15 @@ impl BoardView {
         for (i, cx, cy, size, rot) in &labels {
             let name = self.board.components[*i].refdes.clone();
             fonts.draw_centered(pm, &name, *cx, *cy, *size as f32, LABEL, Style::Bold, *rot);
+        }
+
+        // Pads overlay: pads of every resolvable component on this layer.
+        if self.show_all_pins {
+            for ci in self.overlay_comps() {
+                if Some(ci) != sel {
+                    self.draw_pins(pm, fonts, ci, w, h);
+                }
+            }
         }
 
         // Pass 2: selected component on top.

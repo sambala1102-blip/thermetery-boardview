@@ -25,7 +25,7 @@ pub fn load(path: &Path) -> Result<Board, String> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let mut board = match ext.as_str() {
+    let mut board = match if path.is_dir() { "asc" } else { ext.as_str() } {
         "bdv" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             bdv::parse_bytes(&data, &name)
@@ -38,6 +38,7 @@ pub fn load(path: &Path) -> Result<Board, String> {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             gencad::parse_bytes(&data, &name)
         }
+        "asc" => asc::parse_path(path),
         other => Err(format!("{name}: format '.{other}' is not supported yet")),
     }?;
     board.finalize();

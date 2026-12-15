@@ -311,6 +311,8 @@ impl BoardTab {
         net_names.sort();
         net_names.dedup();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut view = view;
+        view.show_all_pins = true;
         BoardTab {
             view,
             name,
@@ -327,7 +329,7 @@ impl BoardTab {
             net_rows: Vec::new(),
             panels_key: (None, None, None),
             scroll: [0.0, 0.0],
-            pads: false,
+            pads: true,
             traces: false,
             canvas_pm: None,
             drag: None,
@@ -386,23 +388,9 @@ impl BoardTab {
         let b = &self.view.board;
         let c = &b.components[ci];
         self.comp_head.push((c.refdes.clone(), true));
-        self.comp_head.push((format!("  layer: {}", c.layer.as_str()), false));
-        self.comp_head.push((format!("  position: ({:.1}, {:.1})", c.x, c.y), false));
-        self.comp_head.push((format!("  rotation: {:.0}\u{00B0}", c.rot), false));
         self.comp_head.push((format!("  shape: {}", c.shape), false));
         self.comp_head.push((format!("  device: {}", c.device), false));
         let pins = b.comp_pins(c);
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in pins {
-            x0 = x0.min(p.x);
-            y0 = y0.min(p.y);
-            x1 = x1.max(p.x);
-            y1 = y1.max(p.y);
-        }
-        if !pins.is_empty() {
-            self.comp_head.push((format!("  size: {:.1} \u{00D7} {:.1} (mil, from pin bbox)", x1 - x0, y1 - y0), false));
-        }
-        self.comp_head.push((format!("  pins: {} defined in shape", pins.len()), false));
         let mut rows: Vec<CompRow> = Vec::new();
         for (k, p) in pins.iter().enumerate() {
             if p.net != NO_NET {
@@ -844,7 +832,9 @@ impl App {
 
         // ---- body -----
         let body_y = top + tool_h;
-        let body_h = (win_h - body_y - status_h).max(10.0);
+        let show_status = !self.notice.is_empty()
+            || matches!(self.tabs.get(self.cur), Some(Tab::Board(b)) if b.view.measure_mode);
+        let body_h = (win_h - body_y - if show_status { status_h } else { 0.0 }).max(10.0);
         let max_pw = (win_w as f64 * 0.6) / self.s;
         self.panel_w = self.panel_w.clamp(90.0, max_pw.max(90.0));
         let pw = (self.panel_w * self.s) as f32;
@@ -888,17 +878,19 @@ impl App {
         // panel
         self.draw_panel(pm, panel_x, body_y, pw, body_h);
 
-        // status bar
-        let sy = win_h - status_h;
-        gfx::fill_rect(pm, 0.0, sy, win_w, status_h, FACE);
-        gfx::hline(pm, 0.0, sy, win_w, 0xA0A0A0);
+        // status bar: only shown for measure mode or a notice (errors)
         let st = match self.tabs.get(self.cur) {
-            Some(Tab::Board(b)) => b.status(),
+            Some(Tab::Board(b)) if b.view.measure_mode => b.view.measure_status_text(),
             _ => String::new(),
         };
         let st = if self.notice.is_empty() { st } else { self.notice.clone() };
-        let st = self.fonts.ellipsize(&st, 12.0 * s, Style::Regular, win_w - 12.0 * s);
-        text_mid(&mut self.fonts, pm, &st, 6.0 * s, sy + status_h / 2.0 + 1.0, 12.0 * s, 0x000000, Style::Regular);
+        if !st.is_empty() {
+            let sy = win_h - status_h;
+            gfx::fill_rect(pm, 0.0, sy, win_w, status_h, FACE);
+            gfx::hline(pm, 0.0, sy, win_w, 0xA0A0A0);
+            let st = self.fonts.ellipsize(&st, 12.0 * s, Style::Regular, win_w - 12.0 * s);
+            text_mid(&mut self.fonts, pm, &st, 6.0 * s, sy + status_h / 2.0 + 1.0, 12.0 * s, 0x000000, Style::Regular);
+        }
     }
 
     fn draw_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
@@ -1225,7 +1217,7 @@ impl App {
             new_hits.push(Hit { x: tx, y: ty, w: sw, h: th, act: Act::Thumb(2) });
             self.thumbs[2] = Some([tx, ty, th, y + 1.0, h - 2.0, max_scroll]);
         }
-        new_hits.push(Hit { x, y, w, h, act: Act::PopupArea });
+        self.hits.push(Hit { x, y, w, h, act: Act::PopupArea });
         self.hits.extend(new_hits);
     }
 
@@ -1472,7 +1464,7 @@ impl App {
             Act::RotR => self.on_board(|b| b.view.rotate(-1)),
             Act::Reset => self.on_board(|b| b.view.reset_view()),
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
-            Act::Pads => self.on_board(|b| b.pads = !b.pads),
+            Act::Pads => self.on_board(toggle_pads),
             Act::Traces => self.on_board(|b| b.traces = !b.traces),
             Act::Measure => self.on_board(toggle_measure),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
@@ -1573,6 +1565,9 @@ impl App {
                 b.info_tab = 0;
             }
             ClickResult::Pin(pi) => {
+                let ci = b.view.board.pins[pi].comp as usize;
+                let name = b.view.board.components[ci].refdes.clone();
+                b.comp.set(&name);
                 b.sync_net_from_pin(pi);
             }
             ClickResult::Blank => {
@@ -1712,7 +1707,7 @@ impl App {
             }),
             (_, "t") => self.on_board(|b| b.traces = !b.traces),
             (_, "d") => self.on_board(toggle_measure),
-            (_, "p") => self.on_board(|b| b.pads = !b.pads),
+            (_, "p") => self.on_board(toggle_pads),
             (_, "i") => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             (_, "m") => self.on_board(|b| b.view.toggle_mirror()),
             (_, "r") => self.on_board(|b| b.view.rotate(-1)),
@@ -1813,6 +1808,11 @@ impl App {
     pub fn dropped(&mut self, p: PathBuf) {
         self.open_path(p);
     }
+}
+
+fn toggle_pads(b: &mut BoardTab) {
+    b.pads = !b.pads;
+    b.view.show_all_pins = b.pads;
 }
 
 fn toggle_measure(b: &mut BoardTab) {

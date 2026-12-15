@@ -470,3 +470,77 @@ fn parse_outline(text: &str, scale: f64) -> (Vec<[f64; 4]>, bool) {
     }
     (segs, has_arcs)
 }
+
+const MEMBERS: [&str; 5] = ["format", "parts", "pins", "nails", "nets"];
+
+fn member_and_prefix(stem: &str) -> Option<(&'static str, String)> {
+    for m in MEMBERS {
+        if stem == m {
+            return Some((m, String::new()));
+        }
+        if let Some(pre) = stem.strip_suffix(&format!("_{m}")) {
+            return Some((m, pre.to_string()));
+        }
+    }
+    None
+}
+
+/// Locate the .asc member files for a directory or one member file, like
+/// `_locate_members` in asc_parser.py.
+fn locate_members(path: &std::path::Path) -> HashMap<String, std::path::PathBuf> {
+    let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_default() };
+    let mut groups: HashMap<String, HashMap<String, std::path::PathBuf>> = HashMap::new();
+    let mut entries: Vec<std::path::PathBuf> = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        Err(_) => return HashMap::new(),
+    };
+    entries.sort();
+    for e in entries {
+        let is_asc = e.extension().map(|x| x.to_string_lossy().to_lowercase() == "asc").unwrap_or(false);
+        if !is_asc {
+            continue;
+        }
+        let stem = e.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if let Some((m, pre)) = member_and_prefix(&stem) {
+            groups.entry(pre).or_default().entry(m.to_string()).or_insert(e);
+        }
+    }
+    if groups.is_empty() {
+        return HashMap::new();
+    }
+    if !path.is_dir() {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if let Some((_, pre)) = member_and_prefix(&stem) {
+            return groups.remove(&pre).unwrap_or_default();
+        }
+    }
+    if let Some(g) = groups.remove("") {
+        return g;
+    }
+    let mut best: Option<(String, HashMap<String, std::path::PathBuf>)> = None;
+    for (k, v) in groups {
+        let better = match &best {
+            None => true,
+            Some((bk, bv)) => (v.len(), &k) > (bv.len(), bk),
+        };
+        if better {
+            best = Some((k, v));
+        }
+    }
+    best.map(|b| b.1).unwrap_or_default()
+}
+
+/// Parse an eM-Test Expert .asc set from a directory or a member file.
+pub fn parse_path(path: &std::path::Path) -> Result<Board, String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let members = locate_members(path);
+    if !members.contains_key("parts") || !members.contains_key("pins") {
+        return Err(format!("{name}: not an eM-Test Expert boardview set (need parts.asc + pins.asc in the same directory)"));
+    }
+    let mut texts = HashMap::new();
+    for (k, p) in members {
+        let bytes = std::fs::read(&p).map_err(|e| format!("{name}: {e}"))?;
+        texts.insert(k, String::from_utf8_lossy(&bytes).into_owned());
+    }
+    build_model(&texts)
+}
