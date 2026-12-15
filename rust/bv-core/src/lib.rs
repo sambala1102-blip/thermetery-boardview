@@ -10,6 +10,7 @@ pub mod gencad;
 pub mod dump;
 pub mod model;
 pub mod outline;
+pub mod tvw;
 
 pub use model::{Board, Component, Layer, Pin, NO_NET};
 
@@ -37,6 +38,10 @@ pub fn load(path: &Path) -> Result<Board, String> {
         "cad" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             gencad::parse_bytes(&data, &name)
+        }
+        "tvw" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            tvw::parse_bytes(&data, &name)
         }
         "asc" => asc::parse_path(path),
         other => Err(format!("{name}: format '.{other}' is not supported yet")),
