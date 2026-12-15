@@ -43,6 +43,7 @@ pub fn to_json(b: &Board) -> String {
                 let _ = write!(o, "[[{},{}],[{},{}],[{},{}],[{},{}]]", p[0][0], p[0][1], p[1][0], p[1][1], p[2][0], p[2][1], p[3][0], p[3][1]);
             }
         }
+        let _ = write!(o, ",\"pad_pitch\":{}", c.pad_pitch);
         o.push_str(",\"pins\":[");
         for (j, p) in b.comp_pins(c).iter().enumerate() {
             if j > 0 {

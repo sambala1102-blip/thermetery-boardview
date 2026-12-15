@@ -45,6 +45,10 @@ pub struct Component {
     /// Body outline polygon in board coordinates, filled by
     /// `Board::finalize`. `None` = too small, draw as a dot.
     pub poly: Option<[[f64; 2]; 4]>,
+    /// Pad pitch used to size pad rings (0 = unknown). Filled by `finalize`.
+    pub pad_pitch: f64,
+    /// Longest pin name on this part, in chars (sizes the name inside a ring).
+    pub max_pin_name_len: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +72,12 @@ pub struct Board {
     pub warnings: Vec<String>,
     /// File units per mm (mils vs centi-mils), set by `finalize`.
     pub units_per_mm: f64,
+    /// Component-centre bounds (min_x, min_y, max_x, max_y) like Python's `bounds`.
+    pub bounds: [f64; 4],
+    pub comp_index: std::collections::HashMap<String, u32>,
+    pub net_index: std::collections::HashMap<String, u32>,
+    /// Pin indices of every net.
+    pub net_pins: Vec<Vec<u32>>,
 }
 
 impl Board {

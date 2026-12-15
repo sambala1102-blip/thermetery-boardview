@@ -44,7 +44,24 @@ def python_side(path: Path) -> dict:
                                                     bbox=(x0, y0, x1, y1))
                 poly = [[c.x + rx * co - ry * si, c.y + rx * si + ry * co]
                         for rx, ry in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-        comps.append({"refdes": refdes, "device": c.device, "x": c.x,
+        from src.units import shape_pin_pitch, pin_min_distance
+        pp = shape_pin_pitch(shape)
+        out = pp
+        if pp:
+            try:
+                closest = pin_min_distance(shape.pins, pp)
+                if closest:
+                    out = min(out, 1.4 * closest)
+            except Exception:
+                pass
+            try:
+                a, b, c2, d = shape_outline_bbox(shape, upm)
+                short = min(c2 - a, d - b)
+                if short > 0:
+                    out = min(out, 0.97 * short)
+            except Exception:
+                out = pp
+        comps.append({"pad_pitch": out or 0.0, "refdes": refdes, "device": c.device, "x": c.x,
                       "y": c.y, "layer": c.layer, "poly": poly, "pins": pins})
     outline = [[a[0], a[1], b[0], b[1]]
                for a, b in getattr(model, "outline_segments", [])]
@@ -68,6 +85,8 @@ def diff(py: dict, rs: dict) -> list:
         for k in ("x", "y"):
             if not close(a[k], b[k]):
                 errs.append(f"{r}: {k} {a[k]} != {b[k]}")
+        if not close(a["pad_pitch"], b["pad_pitch"]):
+            errs.append(f"{r}: pad_pitch {a['pad_pitch']} != {b['pad_pitch']}")
         pa_, pb_ = a.get("poly"), b.get("poly")
         if (pa_ is None) != (pb_ is None):
             errs.append(f"{r}: poly {pa_} != {pb_}")

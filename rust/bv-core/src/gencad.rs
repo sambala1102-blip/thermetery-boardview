@@ -283,6 +283,8 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
             rot: c.rotation,
             local_bbox: None,
             poly: None,
+            pad_pitch: 0.0,
+            max_pin_name_len: 0,
         });
     }
     Ok(board)

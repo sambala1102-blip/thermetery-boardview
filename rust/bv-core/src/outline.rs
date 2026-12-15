@@ -99,6 +99,52 @@ pub fn padded_outline_bbox(bbox: [f64; 4], pts: &[(f64, f64)], upm: f64) -> [f64
     [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y]
 }
 
+/// Smallest distance between two distinct pads (grid-bucketed), as in
+/// `units.pin_min_distance`.
+pub fn pin_min_distance(pts: &[(f64, f64)], pitch: f64) -> Option<f64> {
+    if pitch <= 0.0 || pts.len() < 2 {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in pts {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let extent = (x1 - x0).max(y1 - y0);
+    let eps2 = (extent * 0.001).powi(2);
+    let cell = pitch * 1.0001;
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        grid.entry(((x / cell).floor() as i64, (y / cell).floor() as i64)).or_default().push(i);
+    }
+    let mut best: Option<f64> = None;
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        let cx = (x / cell).floor() as i64;
+        let cy = (y / cell).floor() as i64;
+        for gx in cx - 1..=cx + 1 {
+            for gy in cy - 1..=cy + 1 {
+                if let Some(v) = grid.get(&(gx, gy)) {
+                    for &j in v {
+                        if j <= i {
+                            continue;
+                        }
+                        let d2 = (pts[j].0 - x).powi(2) + (pts[j].1 - y).powi(2);
+                        if d2 <= eps2 {
+                            continue;
+                        }
+                        if best.map_or(true, |b| d2 < b) {
+                            best = Some(d2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.map(f64::sqrt)
+}
+
 impl Board {
     /// Derive per-board data that needs the whole model: unit scale and
     /// every component's body polygon. Call once after parsing.
@@ -118,10 +164,12 @@ impl Board {
         };
         let upm = self.units_per_mm;
         let mut polys = Vec::with_capacity(self.components.len());
+        let mut pitches = Vec::with_capacity(self.components.len());
         for c in &self.components {
             let pins = &self.pins[c.pin_start as usize..(c.pin_start + c.pin_count) as usize];
             if pins.is_empty() {
                 polys.push(None);
+                pitches.push(0.0);
                 continue;
             }
             let th = c.rot.to_radians();
@@ -148,6 +196,23 @@ impl Board {
                     [a, b, cc, d]
                 }
             };
+            // Pad pitch (Python `_pad_pitch`): pin pitch, limited by 1.4x the
+            // closest pair and by 0.97x the padded body's short side.
+            let mut pp = pin_pitch(&local).unwrap_or(0.0);
+            if pp > 0.0 {
+                let pitch = pp;
+                if let Some(closest) = pin_min_distance(&local, pitch) {
+                    if closest > 0.0 {
+                        pp = pp.min(1.4 * closest);
+                    }
+                }
+                let b = padded_outline_bbox(raw, &local, upm);
+                let short = (b[2] - b[0]).min(b[3] - b[1]);
+                if short > 0.0 {
+                    pp = pp.min(0.97 * short);
+                }
+            }
+            pitches.push(pp);
             if (raw[2] - raw[0]) < 0.5 && (raw[3] - raw[1]) < 0.5 {
                 polys.push(None);
                 continue;
@@ -160,8 +225,37 @@ impl Board {
             }
             polys.push(Some(poly));
         }
-        for (c, p) in self.components.iter_mut().zip(polys) {
+        for ((c, p), pp) in self.components.iter_mut().zip(polys).zip(pitches) {
             c.poly = p;
+            c.pad_pitch = pp;
+        }
+        self.bounds = if self.components.is_empty() {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            [x0, y0, x1, y1]
+        };
+        self.comp_index.clear();
+        for (i, c) in self.components.iter().enumerate() {
+            self.comp_index.insert(c.refdes.clone(), i as u32);
+        }
+        self.net_index.clear();
+        for (i, n) in self.nets.iter().enumerate() {
+            self.net_index.insert(n.clone(), i as u32);
+        }
+        self.net_pins = vec![Vec::new(); self.nets.len()];
+        for (i, p) in self.pins.iter().enumerate() {
+            if p.net != crate::model::NO_NET {
+                self.net_pins[p.net as usize].push(i as u32);
+            }
+        }
+        for ci in 0..self.components.len() {
+            let c = &self.components[ci];
+            let m = self.pins[c.pin_start as usize..(c.pin_start + c.pin_count) as usize]
+                .iter()
+                .map(|p| p.name.chars().count() as u32)
+                .max()
+                .unwrap_or(1);
+            self.components[ci].max_pin_name_len = m;
         }
     }
 }

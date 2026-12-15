@@ -359,6 +359,8 @@ pub fn build_model(texts: &HashMap<String, String>) -> Result<Board, String> {
             rot: 0.0,
             local_bbox: None,
             poly: None,
+            pad_pitch: 0.0,
+            max_pin_name_len: 0,
         });
     }
 
@@ -434,6 +436,8 @@ fn add_via_nails(
             rot: 0.0,
             local_bbox: None,
             poly: None,
+            pad_pitch: 0.0,
+            max_pin_name_len: 0,
         });
     }
 }

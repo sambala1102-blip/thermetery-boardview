@@ -189,6 +189,8 @@ impl Builder {
                 rot: 0.0,
                 local_bbox: Some(b),
                 poly: None,
+            pad_pitch: 0.0,
+            max_pin_name_len: 0,
             });
         }
         board
