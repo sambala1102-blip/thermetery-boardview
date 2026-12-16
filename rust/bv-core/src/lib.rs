@@ -10,6 +10,7 @@ pub mod bv;
 pub mod mdb;
 pub mod gencad;
 pub mod dump;
+pub mod fz;
 pub mod model;
 pub mod outline;
 pub mod tvw;
@@ -48,6 +49,10 @@ pub fn load(path: &Path) -> Result<Board, String> {
         "cad" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             gencad::parse_bytes(&data, &name)
+        }
+        "fz" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            fz::parse_bytes(&data, &name, fz::load_key().as_deref())
         }
         "tvw" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
