@@ -110,22 +110,52 @@ pub enum NamedK {
 struct Entry {
     text: String,
     cur: usize, // caret position in chars
+    anchor: Option<usize>, // selection runs between anchor and cur
 }
 
 impl Entry {
     fn set(&mut self, s: &str) {
         self.text = s.to_string();
         self.cur = self.text.chars().count();
+        self.anchor = None;
+    }
+    fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cur = self.text.chars().count();
+    }
+    fn sel_range(&self) -> Option<(usize, usize)> {
+        let a = self.anchor?;
+        if a == self.cur {
+            None
+        } else {
+            Some((a.min(self.cur), a.max(self.cur)))
+        }
+    }
+    /// Remove the selected text; true if something was removed.
+    fn delete_sel(&mut self) -> bool {
+        let Some((a, b)) = self.sel_range() else {
+            self.anchor = None;
+            return false;
+        };
+        let (b0, b1) = (self.byte(a), self.byte(b));
+        self.text.replace_range(b0..b1, "");
+        self.cur = a;
+        self.anchor = None;
+        true
     }
     fn byte(&self, ci: usize) -> usize {
         self.text.char_indices().nth(ci).map(|(i, _)| i).unwrap_or(self.text.len())
     }
     fn insert(&mut self, s: &str) {
+        self.delete_sel();
         let b = self.byte(self.cur);
         self.text.insert_str(b, s);
         self.cur += s.chars().count();
     }
     fn backspace(&mut self) {
+        if self.delete_sel() {
+            return;
+        }
         if self.cur > 0 {
             let b0 = self.byte(self.cur - 1);
             let b1 = self.byte(self.cur);
@@ -134,6 +164,9 @@ impl Entry {
         }
     }
     fn delete(&mut self) {
+        if self.delete_sel() {
+            return;
+        }
         if self.cur < self.text.chars().count() {
             let b0 = self.byte(self.cur);
             let b1 = self.byte(self.cur + 1);
@@ -232,6 +265,7 @@ pub struct App {
     pub quit: bool,
     recent: Vec<String>,
     scroll_misc: [f32; 2], // popup, home
+    last_entry_click: Option<(u8, Instant)>,
 }
 
 fn recent_file() -> PathBuf {
@@ -516,6 +550,7 @@ impl App {
             quit: false,
             recent: load_recent(),
             scroll_misc: [0.0, 0.0],
+            last_entry_click: None,
         };
         app.refresh_home();
         if let Some(p) = initial {
@@ -729,6 +764,13 @@ impl App {
         let px = 12.0 * s;
         gfx::fill_rect(pm, x, y, w, h, 0xFFFFFF);
         gfx::stroke_rect(pm, x + 0.5, y + 0.5, w - 1.0, h - 1.0, if focused { BTN_HOVER_BORDER } else { ENTRY_BORDER });
+        if let Some((a, b)) = e.sel_range() {
+            let pre: String = e.text.chars().take(a).collect();
+            let upto: String = e.text.chars().take(b).collect();
+            let x0 = x + 4.0 * s + self.fonts.width(&pre, px, Style::Regular);
+            let x1 = (x + 4.0 * s + self.fonts.width(&upto, px, Style::Regular)).min(x + w - 2.0);
+            gfx::fill_rect(pm, x0, y + 3.0 * s, (x1 - x0).max(1.0), h - 6.0 * s, 0xB3D7FF);
+        }
         if e.text.is_empty() {
             text_mid(&mut self.fonts, pm, hint, x + 4.0 * s, y + h / 2.0, px, 0x9A9A9A, Style::Regular);
         } else {
@@ -1441,8 +1483,17 @@ impl App {
                         break;
                     }
                 }
+                let now = Instant::now();
+                let dbl = matches!(self.last_entry_click, Some((w, t0)) if w == which && now.duration_since(t0).as_millis() < 500);
+                self.last_entry_click = if dbl { None } else { Some((which, now)) };
                 if let Some(b) = self.board() {
-                    if which == 0 { b.comp.cur = pos } else { b.net.cur = pos }
+                    let e = if which == 0 { &mut b.comp } else { &mut b.net };
+                    if dbl {
+                        e.select_all();
+                    } else {
+                        e.cur = pos;
+                        e.anchor = None;
+                    }
                 }
             }
             Act::CompDrop | Act::NetDrop => {
@@ -1654,9 +1705,14 @@ impl App {
                 }
                 _ => {}
             }
-            if self.focus.is_none() {
-                return;
+            if let Some(which) = self.focus {
+                if text.eq_ignore_ascii_case("a") {
+                    if let Some(b) = self.board() {
+                        if which == 0 { b.comp.select_all() } else { b.net.select_all() }
+                    }
+                }
             }
+            return;
         }
         // ---- Recent Files page ----
         if self.cur == 0 {
@@ -1784,10 +1840,22 @@ impl App {
                 e.delete();
                 changed = true;
             }
-            Some(NamedK::Left) => e.cur = e.cur.saturating_sub(1),
-            Some(NamedK::Right) => e.cur = (e.cur + 1).min(e.text.chars().count()),
-            Some(NamedK::Home) => e.cur = 0,
-            Some(NamedK::End) => e.cur = e.text.chars().count(),
+            Some(NamedK::Left) => {
+                e.cur = match e.sel_range() { Some((a, _)) => a, None => e.cur.saturating_sub(1) };
+                e.anchor = None;
+            }
+            Some(NamedK::Right) => {
+                e.cur = match e.sel_range() { Some((_, b)) => b, None => (e.cur + 1).min(e.text.chars().count()) };
+                e.anchor = None;
+            }
+            Some(NamedK::Home) => {
+                e.cur = 0;
+                e.anchor = None;
+            }
+            Some(NamedK::End) => {
+                e.cur = e.text.chars().count();
+                e.anchor = None;
+            }
             Some(NamedK::Space) => {
                 e.insert(" ");
                 changed = true;

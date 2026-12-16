@@ -649,6 +649,11 @@ impl BoardView {
 
     /// Pin under the pointer for the tooltip: only the selected part's pins.
     pub fn hover_hit(&self, cx: f64, cy: f64) -> Option<(usize, usize)> {
+        if self.show_all_pins {
+            if let Some(h) = self.find_overlay_pin(cx, cy) {
+                return Some(h);
+            }
+        }
         let ci = self.sel_comp?;
         if self.board.components[ci].layer != self.layer {
             return None;
