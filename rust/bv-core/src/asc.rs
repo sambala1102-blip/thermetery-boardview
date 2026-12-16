@@ -66,7 +66,7 @@ fn is_digits(tok: &str) -> bool {
     !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit())
 }
 
-fn is_connected(net: &str) -> bool {
+pub fn is_connected(net: &str) -> bool {
     !(net.is_empty() || net == "(NC)" || net == "(R)" || net.starts_with("NC__"))
 }
 

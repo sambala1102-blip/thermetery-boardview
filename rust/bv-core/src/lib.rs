@@ -6,6 +6,8 @@
 pub mod asc;
 pub mod bdv;
 pub mod brd;
+pub mod bv;
+pub mod mdb;
 pub mod gencad;
 pub mod dump;
 pub mod model;
@@ -30,6 +32,14 @@ pub fn load(path: &Path) -> Result<Board, String> {
         "bdv" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             bdv::parse_bytes(&data, &name)
+        }
+        "bv" => {
+            let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+            if bv::is_mdb(&data) {
+                bv::parse_bytes(&data, &name)
+            } else {
+                brd::parse_bytes(&data, &name)
+            }
         }
         "brd" | "brd2" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
