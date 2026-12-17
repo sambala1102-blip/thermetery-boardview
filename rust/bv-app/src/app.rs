@@ -7,7 +7,8 @@
 //! clickable rectangles produced by the last draw. This mirrors the Tk UI
 //! in `src/viewer.py`, `src/ui_panels.py` and `src/tab_bar.py`.
 
-use crate::canvas::{BoardView, ClickResult, MAX_ZOOM, WHEEL_FACTOR};
+use crate::canvas::{BoardView, ClickResult, MAX_ZOOM, TIP_RULE, WHEEL_FACTOR};
+use crate::clip;
 use crate::gfx;
 use crate::text::{Fonts, Style};
 use bv_core::{Layer, NO_NET};
@@ -39,14 +40,13 @@ const BTN_HOVER_BG: u32 = 0xE5F1FB;
 const BTN_HOVER_BORDER: u32 = 0x0078D7;
 const BTN_ON_BG: u32 = 0xCCE4F7;
 const ENTRY_BORDER: u32 = 0x7A7A7A;
-const ROW_SEL: u32 = 0xFF7B9C;
-const ROW_BOTTOM_TEXT: u32 = 0x8A2A22;
 
 const TAB_H: f32 = 30.0;
 const TOOLBAR_H: f32 = 36.0;
 const STATUS_H: f32 = 22.0;
 const SASH_W: f32 = 5.0;
 const ROW_H: f32 = 18.0;
+const PANEL_ROW_H: f32 = 22.0;
 const POPUP_H: f32 = 180.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,12 +64,13 @@ enum Act {
     Reset,
     Tooltip,
     Pads,
-    Measure,
-    Traces,
-    LayerBox,
+    Top,
+    Bottom,
     InfoTab(u8),
-    CompRow(usize),
+    CompRow(usize), // row index in the displayed (sorted) list
     NetRow(usize),
+    Sort(u8, u8), // panel, column
+    HeadSel(u8),  // click on the part / net title text
     Canvas,
     Sash,
     Browse,
@@ -118,6 +119,12 @@ impl Entry {
         self.text = s.to_string();
         self.cur = self.text.chars().count();
         self.anchor = None;
+    }
+    fn selected_text(&self) -> String {
+        match self.sel_range() {
+            Some((a, b)) => self.text.chars().skip(a).take(b - a).collect(),
+            None => String::new(),
+        }
     }
     fn select_all(&mut self) {
         self.anchor = Some(0);
@@ -176,7 +183,7 @@ impl Entry {
 }
 
 struct Popup {
-    which: u8, // 0 component, 1 net, 2 layer
+    which: u8, // 0 component, 1 net
     items: Vec<String>,
     sel: Option<usize>,
     x: f32,
@@ -190,9 +197,7 @@ struct NetRow {
     pin: String,
     layer: char,
     device: String,
-    shape: String,
     pin_idx: usize,
-    bottom: bool,
 }
 
 struct CompRow {
@@ -218,16 +223,18 @@ struct BoardTab {
     comp_names: Vec<String>,
     net_names: Vec<String>,
     info_tab: u8,
-    comp_head: Vec<(String, bool)>,
+    comp_ref: String,
+    comp_desc: String,
+    sel_rows: Option<(u8, usize, usize)>, // text selection in a panel: panel, first row, last row
+    head_sel: Option<u8>,                 // selected title text: 0 refdes, 1 net name, 2 description
+    comp_sort: (u8, bool), // column, ascending
+    net_sort: (u8, bool),
     comp_rows: Vec<CompRow>,
     net_title: String,
-    net_meta: String,
     net_rows: Vec<NetRow>,
     panels_key: (Option<usize>, Option<usize>, Option<usize>),
     scroll: [f32; 2],
     pads: bool,
-    traces: bool,
-    canvas_pm: Option<Pixmap>,
     drag: Option<Drag>,
     hover: Option<(usize, usize)>,
     mouse: (f64, f64),
@@ -266,6 +273,8 @@ pub struct App {
     recent: Vec<String>,
     scroll_misc: [f32; 2], // popup, home
     last_entry_click: Option<(u8, Instant)>,
+    canvas_pm: Option<Pixmap>, // one board image shared by every tab
+    row_drag: Option<u8>,
 }
 
 fn recent_file() -> PathBuf {
@@ -307,6 +316,30 @@ fn inside(x: f32, y: f32, h: &Hit) -> bool {
 fn text_mid(fonts: &mut Fonts, pm: &mut Pixmap, s: &str, x: f32, cy: f32, px: f32, rgb: u32, st: Style) {
     let (a, d) = fonts.ascent_descent(px, st);
     fonts.draw(pm, s, x, (cy + (a - d) / 2.0).round(), px, rgb, st);
+}
+
+/// Greedy word wrap into at most `max_lines` lines (last one ellipsized).
+fn wrap_text(fonts: &mut Fonts, text: &str, px: f32, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if fonts.width(&cand, px, Style::Regular) <= max_w || cur.is_empty() {
+            cur = cand;
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        let last = lines.pop().unwrap_or_default();
+        lines.push(format!("{last} \u{2026}"));
+    }
+    lines.into_iter().map(|l| fonts.ellipsize(&l, px, Style::Regular, max_w)).collect()
 }
 
 fn text_right(fonts: &mut Fonts, pm: &mut Pixmap, s: &str, xr: f32, cy: f32, px: f32, rgb: u32, st: Style) {
@@ -356,16 +389,18 @@ impl BoardTab {
             comp_names,
             net_names,
             info_tab: 0,
-            comp_head: Vec::new(),
+            comp_ref: String::new(),
+            comp_desc: String::new(),
+            sel_rows: None,
+            head_sel: None,
+            comp_sort: (0, true),
+            net_sort: (1, true),
             comp_rows: Vec::new(),
             net_title: String::new(),
-            net_meta: String::new(),
             net_rows: Vec::new(),
             panels_key: (None, None, None),
             scroll: [0.0, 0.0],
             pads: true,
-            traces: false,
-            canvas_pm: None,
             drag: None,
             hover: None,
             mouse: (0.0, 0.0),
@@ -416,14 +451,18 @@ impl BoardTab {
     }
 
     fn rebuild_comp(&mut self) {
-        self.comp_head.clear();
+        self.comp_ref.clear();
+        self.comp_desc.clear();
         self.comp_rows.clear();
+        if matches!(self.sel_rows, Some((0, _, _))) {
+            self.sel_rows = None;
+        }
+        self.head_sel = None;
         let Some(ci) = self.view.sel_comp else { return };
         let b = &self.view.board;
         let c = &b.components[ci];
-        self.comp_head.push((c.refdes.clone(), true));
-        self.comp_head.push((format!("  shape: {}", c.shape), false));
-        self.comp_head.push((format!("  device: {}", c.device), false));
+        self.comp_ref = c.refdes.clone();
+        self.comp_desc = c.device.clone();
         let pins = b.comp_pins(c);
         let mut rows: Vec<CompRow> = Vec::new();
         for (k, p) in pins.iter().enumerate() {
@@ -436,72 +475,61 @@ impl BoardTab {
                 rows.push(CompRow { pin: p.name.clone(), net: "\u{2014}".to_string(), pin_idx: c.pin_start as usize + k });
             }
         }
-        rows.sort_by(|a, b| pin_sort_key(&a.pin).cmp(&pin_sort_key(&b.pin)));
         self.comp_rows = rows;
+        self.sort_comp();
+    }
+
+    fn sort_comp(&mut self) {
+        let (col, asc) = self.comp_sort;
+        self.comp_rows.sort_by(|a, b| {
+            let o = if col == 0 {
+                pin_sort_key(&a.pin).cmp(&pin_sort_key(&b.pin))
+            } else {
+                (a.net.to_lowercase(), pin_sort_key(&a.pin)).cmp(&(b.net.to_lowercase(), pin_sort_key(&b.pin)))
+            };
+            if asc { o } else { o.reverse() }
+        });
     }
 
     fn rebuild_net(&mut self) {
         self.net_rows.clear();
         self.net_title.clear();
-        self.net_meta.clear();
+        if matches!(self.sel_rows, Some((1, _, _))) {
+            self.sel_rows = None;
+        }
+        if self.head_sel == Some(1) {
+            self.head_sel = None;
+        }
         let Some(n) = self.view.sel_net else { return };
         let b = &self.view.board;
-        self.net_title = format!("Net: {}", b.nets[n]);
-        let mut comps = std::collections::HashSet::new();
-        let (mut top, mut bot) = (0, 0);
+        self.net_title = b.nets[n].clone();
         let mut rows = Vec::new();
         for &pi in &b.net_pins[n] {
             let p = &b.pins[pi as usize];
             let c = &b.components[p.comp as usize];
-            if comps.insert(p.comp) {
-                if c.layer == Layer::Top {
-                    top += 1;
-                } else {
-                    bot += 1;
-                }
-            }
             rows.push(NetRow {
                 refdes: c.refdes.clone(),
                 pin: p.name.clone(),
                 layer: if c.layer == Layer::Top { 'T' } else { 'B' },
                 device: c.device.clone(),
-                shape: c.shape.clone(),
                 pin_idx: pi as usize,
-                bottom: c.layer == Layer::Bottom,
             });
         }
-        self.net_meta = format!("{} pin(s) on {} component(s) \u{2014} {} top / {} bottom", rows.len(), comps.len(), top, bot);
-        rows.sort_by(|a, b2| {
-            (a.refdes.as_str(), pin_sort_key(&a.pin)).cmp(&(b2.refdes.as_str(), pin_sort_key(&b2.pin)))
-        });
         self.net_rows = rows;
+        self.sort_net();
     }
 
-    fn status(&self) -> String {
-        let b = &self.view.board;
-        let top = b.components.iter().filter(|c| c.layer == Layer::Top).count();
-        let bot = b.components.len() - top;
-        let mut s = format!(
-            "layer: {}   components: {} ({} TOP / {} BOTTOM)   nets: {}",
-            self.view.layer.as_str(),
-            b.components.len(),
-            top,
-            bot,
-            b.nets.len()
-        );
-        if let Some(ci) = self.view.sel_comp {
-            s.push_str(&format!("   selected: {}", b.components[ci].refdes));
-            if let Some(pi) = self.view.sel_pin {
-                s.push_str(&format!(" pin {}", b.pins[pi].name));
-            }
-        }
-        if self.pads {
-            s.push_str("   pads: always shown");
-        }
-        if self.view.measure_mode {
-            s.push_str(&format!("   [{}]", self.view.measure_status_text()));
-        }
-        s
+    fn sort_net(&mut self) {
+        let (col, asc) = self.net_sort;
+        self.net_rows.sort_by(|a, b| {
+            let o = match col {
+                0 => a.layer.cmp(&b.layer).then_with(|| (a.refdes.as_str(), pin_sort_key(&a.pin)).cmp(&(b.refdes.as_str(), pin_sort_key(&b.pin)))),
+                2 => (pin_sort_key(&a.pin), a.refdes.as_str()).cmp(&(pin_sort_key(&b.pin), b.refdes.as_str())),
+                3 => a.device.to_lowercase().cmp(&b.device.to_lowercase()).then_with(|| a.refdes.cmp(&b.refdes)),
+                _ => (a.refdes.as_str(), pin_sort_key(&a.pin)).cmp(&(b.refdes.as_str(), pin_sort_key(&b.pin))),
+            };
+            if asc { o } else { o.reverse() }
+        });
     }
 
     /// Mirror the selected pin's net into the Net box and highlight.
@@ -518,9 +546,40 @@ impl BoardTab {
             self.rebuild_net_now();
             // scroll the net list so the pin's row is visible
             if let Some(r) = self.net_rows.iter().position(|r| r.pin_idx == pi) {
-                self.scroll[1] = (r as f32 * ROW_H - 60.0).max(0.0);
+                self.scroll[1] = (r as f32 * PANEL_ROW_H - 60.0).max(0.0);
             }
         }
+    }
+
+    /// Text to put on the clipboard for the selection in the Part / Net lists.
+    fn panel_copy_text(&self) -> Option<String> {
+        match self.head_sel {
+            Some(0) if !self.comp_ref.is_empty() => return Some(self.comp_ref.clone()),
+            Some(2) if !self.comp_desc.is_empty() => return Some(self.comp_desc.clone()),
+            Some(1) if !self.net_title.is_empty() => return Some(self.net_title.clone()),
+            _ => {}
+        }
+        let panel = self.info_tab;
+        let row = |p: u8, i: usize| -> Option<String> {
+            if p == 0 {
+                self.comp_rows.get(i).map(|r| format!("{}\t{}", r.pin, r.net))
+            } else {
+                self.net_rows.get(i).map(|r| format!("{}\t{}\t{}\t{}", r.layer, r.refdes, r.pin, r.device))
+            }
+        };
+        if let Some((p, a, c)) = self.sel_rows {
+            let lines: Vec<String> = (a.min(c)..=a.max(c)).filter_map(|i| row(p, i)).collect();
+            if !lines.is_empty() {
+                return Some(lines.join("\n"));
+            }
+        }
+        let pin = self.view.sel_pin?;
+        let idx = if panel == 0 {
+            self.comp_rows.iter().position(|r| r.pin_idx == pin)
+        } else {
+            self.net_rows.iter().position(|r| r.pin_idx == pin)
+        }?;
+        row(panel, idx)
     }
 
     fn rebuild_net_now(&mut self) {
@@ -551,6 +610,8 @@ impl App {
             recent: load_recent(),
             scroll_misc: [0.0, 0.0],
             last_entry_click: None,
+            canvas_pm: None,
+            row_drag: None,
         };
         app.refresh_home();
         if let Some(p) = initial {
@@ -814,7 +875,7 @@ impl App {
             (
                 b.comp.clone(),
                 b.net.clone(),
-                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.measure_mode, b.traces, b.view.layer),
+                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom),
             )
         };
         let mut x = 8.0 * s;
@@ -838,44 +899,27 @@ impl App {
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
         let labels: [(String, bool, Act); 8] = [
             (format!("Mirror: {}", onoff(flags.0)), flags.0, Act::Mirror),
-            ("Rotate \u{21BA}".to_string(), false, Act::RotL),
-            ("Rotate \u{21BB}".to_string(), false, Act::RotR),
+            ("Rotate L".to_string(), false, Act::RotL),
+            ("Rotate R".to_string(), false, Act::RotR),
             ("Reset view".to_string(), false, Act::Reset),
             (format!("Tooltip: {}", onoff(flags.1)), flags.1, Act::Tooltip),
             (format!("Pads: {}", onoff(flags.2)), flags.2, Act::Pads),
-            (format!("Measure: {}", onoff(flags.3)), flags.3, Act::Measure),
-            (format!("Traces: {}", onoff(flags.4)), flags.4, Act::Traces),
+            ("TOP".to_string(), flags.3, Act::Top),
+            ("BOTTOM".to_string(), flags.4, Act::Bottom),
         ];
-        let mut total = 0.0;
+        let mut total = 8.0 * s;
         for (l, _, _) in &labels {
             total += self.fonts.width(l, px, Style::Regular) + 20.0 * s + 4.0 * s;
         }
-        let layer_w = 78.0 * s;
-        total += 8.0 * s + self.fonts.width("Layer:", px, Style::Regular) + 6.0 * s + layer_w + 8.0 * s;
         let mut rx = (win_w - total).max(left_end);
         for (l, on, act) in labels.iter() {
             let w = self.button(pm, l, rx, by, bh, *on, *act);
             rx += w + 4.0 * s;
         }
-        rx += 8.0 * s;
-        text_mid(&mut self.fonts, pm, "Layer:", rx, top + tool_h / 2.0, px, 0x000000, Style::Regular);
-        rx += self.fonts.width("Layer:", px, Style::Regular) + 6.0 * s;
-        {
-            let hov = self.hovered(rx, by, layer_w, bh);
-            gfx::fill_rect(pm, rx, by, layer_w, bh, if hov { BTN_HOVER_BG } else { 0xFFFFFF });
-            gfx::stroke_rect(pm, rx + 0.5, by + 0.5, layer_w - 1.0, bh - 1.0, if hov { BTN_HOVER_BORDER } else { ENTRY_BORDER });
-            text_mid(&mut self.fonts, pm, flags.5.as_str(), rx + 6.0 * s, by + bh / 2.0, px, 0x000000, Style::Regular);
-            let (cx, cy) = (rx + layer_w - 10.0 * s, by + bh / 2.0);
-            let d = 3.5 * s;
-            gfx::line(pm, cx - d, cy - d / 2.0, cx, cy + d / 2.0, 1.2 * s, 0x404040, false);
-            gfx::line(pm, cx, cy + d / 2.0, cx + d, cy - d / 2.0, 1.2 * s, 0x404040, false);
-            self.hits.push(Hit { x: rx, y: by, w: layer_w, h: bh, act: Act::LayerBox });
-        }
 
         // ---- body -----
         let body_y = top + tool_h;
-        let show_status = !self.notice.is_empty()
-            || matches!(self.tabs.get(self.cur), Some(Tab::Board(b)) if b.view.measure_mode);
+        let show_status = !self.notice.is_empty();
         let body_h = (win_h - body_y - if show_status { status_h } else { 0.0 }).max(10.0);
         let max_pw = (win_w as f64 * 0.6) / self.s;
         self.panel_w = self.panel_w.clamp(90.0, max_pw.max(90.0));
@@ -890,17 +934,17 @@ impl App {
             let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) else { return };
             b.sync_panels();
             b.view.set_size(cw as f64, ch as f64);
-            let need = match &b.canvas_pm {
+            let need = match &self.canvas_pm {
                 Some(p) => p.width() != cw || p.height() != ch,
                 None => true,
             };
             if need {
-                b.canvas_pm = Pixmap::new(cw.max(1), ch.max(1));
+                self.canvas_pm = Pixmap::new(cw.max(1), ch.max(1));
             }
-            if let Some(cpm) = b.canvas_pm.as_mut() {
+            if let Some(cpm) = self.canvas_pm.as_mut() {
                 b.view.draw(cpm, &mut self.fonts);
                 // tooltip
-                if b.view.hover_enabled && !b.view.measure_mode && b.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
+                if b.view.hover_enabled && b.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
                     if let Some((ci, pi)) = b.hover {
                         let (hdr, lines) = b.view.tooltip_text(ci, pi);
                         draw_tooltip(cpm, &mut self.fonts, &hdr, &lines, b.mouse.0 as f32, b.mouse.1 as f32, s);
@@ -920,12 +964,8 @@ impl App {
         // panel
         self.draw_panel(pm, panel_x, body_y, pw, body_h);
 
-        // status bar: only shown for measure mode or a notice (errors)
-        let st = match self.tabs.get(self.cur) {
-            Some(Tab::Board(b)) if b.view.measure_mode => b.view.measure_status_text(),
-            _ => String::new(),
-        };
-        let st = if self.notice.is_empty() { st } else { self.notice.clone() };
+        // status bar: only shown for a notice (errors)
+        let st = self.notice.clone();
         if !st.is_empty() {
             let sy = win_h - status_h;
             gfx::fill_rect(pm, 0.0, sy, win_w, status_h, FACE);
@@ -940,11 +980,14 @@ impl App {
         let px = 12.0 * s;
         let tab_h = 24.0 * s;
         gfx::fill_rect(pm, x, y, w, h, FACE);
-        let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return };
-        let info_tab = b.info_tab;
-        // notebook tabs
+        let (info_tab, net_n) = match self.tabs.get(self.cur) {
+            Some(Tab::Board(b)) => (b.info_tab, if b.view.sel_net.is_some() { Some(b.net_rows.len()) } else { None }),
+            _ => return,
+        };
+        // notebook tabs: "Part" and "Net (n)"
+        let labels = ["Part".to_string(), match net_n { Some(n) => format!("Net ({n})"), None => "Net".to_string() }];
         let mut tx = x + 2.0 * s;
-        for (i, label) in ["Component", "Net"].iter().enumerate() {
+        for (i, label) in labels.iter().enumerate() {
             let tw = self.fonts.width(label, px, Style::Regular) + 16.0 * s;
             let sel = info_tab as usize == i;
             let hov = self.hovered(tx, y + 2.0 * s, tw, tab_h);
@@ -967,10 +1010,10 @@ impl App {
     }
 
     /// Scrolling row area with a scrollbar. Returns (first row, y offset of
-    /// that row, number of visible rows).
-    fn list_area(&mut self, pm: &mut Pixmap, id: u8, x: f32, y: f32, w: f32, h: f32, n: usize, scroll: &mut f32) -> (usize, f32, usize, f32) {
+    /// that row, number of visible rows, scrollbar width).
+    #[allow(clippy::too_many_arguments)]
+    fn list_area(&mut self, pm: &mut Pixmap, id: u8, x: f32, y: f32, w: f32, h: f32, n: usize, rh: f32, scroll: &mut f32) -> (usize, f32, usize, f32) {
         let s = self.s as f32;
-        let rh = ROW_H * s;
         let content = n as f32 * rh;
         let max_scroll = (content - h).max(0.0);
         *scroll = scroll.clamp(0.0, max_scroll);
@@ -979,7 +1022,7 @@ impl App {
         let vis = ((h - off) / rh).ceil() as usize + 1;
         let mut sw = 0.0;
         if max_scroll > 0.0 {
-            sw = 12.0 * s;
+            sw = 14.0 * s;
             let tx = x + w - sw;
             gfx::fill_rect(pm, tx, y, sw, h, 0xF0F0F0);
             let th = (h * h / content).clamp(20.0 * s, h);
@@ -995,151 +1038,198 @@ impl App {
         (first, off, vis, sw)
     }
 
+    /// Text of one row cell in the Part (panel 0) or Net (panel 1) list, and
+    /// the pin it stands for.
+    fn tab_cells(&self, panel: u8, idx: usize) -> Option<(Vec<String>, usize)> {
+        let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return None };
+        if panel == 0 {
+            let r = b.comp_rows.get(idx)?;
+            Some((vec![r.pin.clone(), r.net.clone()], r.pin_idx))
+        } else {
+            let r = b.net_rows.get(idx)?;
+            Some((vec![r.layer.to_string(), r.refdes.clone(), r.pin.clone(), r.device.clone()], r.pin_idx))
+        }
+    }
+
+    /// The old software's list: a sortable header, banded rows (also when
+    /// empty), blue selected row. `cols`: (header, width px or 0 = rest, centred).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tree(&mut self, pm: &mut Pixmap, panel: u8, x: f32, y: f32, w: f32, h: f32, cols: &[(&str, f32, bool)], n: usize) {
+        let s = self.s as f32;
+        let px = 12.0 * s;
+        let hh = 22.0 * s;
+        let rh = PANEL_ROW_H * s;
+        let (mut scroll, sel_pin, sort, range) = match self.tabs.get(self.cur) {
+            Some(Tab::Board(b)) => (
+                b.scroll[panel as usize],
+                b.view.sel_pin,
+                if panel == 0 { b.comp_sort } else { b.net_sort },
+                b.sel_rows.and_then(|(p, a, c)| if p == panel && a != c { Some((a.min(c), a.max(c))) } else { None }),
+            ),
+            _ => return,
+        };
+        let area_y = y + hh;
+        let area_h = (h - hh).max(10.0);
+        let (first, off, vis, sw) = self.list_area(pm, panel, x, area_y, w, area_h, n, rh, &mut scroll);
+        if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
+            b.scroll[panel as usize] = scroll;
+        }
+        let inner_w = w - sw;
+        // column geometry
+        let fixed: f32 = cols.iter().map(|c| c.1 * s).sum();
+        let rest = (inner_w - fixed).max(30.0 * s);
+        let mut xs: Vec<(f32, f32)> = Vec::new();
+        let mut cx = x;
+        for c in cols {
+            let cw = if c.1 > 0.0 { c.1 * s } else { rest };
+            xs.push((cx, cw));
+            cx += cw;
+        }
+        let right_edge = x + inner_w;
+        let mut hits: Vec<Hit> = Vec::new();
+        for k in 0..vis {
+            let idx = first + k;
+            let ry = area_y + off + k as f32 * rh;
+            let (y0, y1) = (ry.max(area_y), (ry + rh).min(area_y + area_h));
+            if y1 <= y0 {
+                continue;
+            }
+            let row = if idx < n { self.tab_cells(panel, idx) } else { None };
+            let selr = matches!(&row, Some((_, pi)) if Some(*pi) == sel_pin);
+            let inr = matches!(range, Some((a, b)) if idx >= a && idx <= b) && row.is_some();
+            let hov = row.is_some() && self.mouse.0 >= x && self.mouse.0 < right_edge && self.mouse.1 >= y0 && self.mouse.1 < y1;
+            let bg = if inr {
+                0xB3D7FF
+            } else if selr {
+                0x0078D7
+            } else if hov {
+                0xE5F3FB
+            } else if idx % 2 == 1 {
+                0xF0F4FA
+            } else {
+                0xFFFFFF
+            };
+            gfx::fill_rect(pm, x, y0, inner_w, y1 - y0, bg);
+            if panel == 1 {
+                gfx::hline(pm, x, y1 - 1.0, inner_w, 0xE6E6E6);
+            }
+            if let Some((cells, _)) = row {
+                let col = if selr && !inr { 0xFFFFFF } else { 0x000000 };
+                for (i, cell) in cells.iter().enumerate() {
+                    let (cx0, cw) = xs[i];
+                    let avail = (right_edge - cx0).min(cw) - 10.0 * s;
+                    let t = self.fonts.ellipsize(cell, px, Style::Regular, avail);
+                    let tx = if cols[i].2 { cx0 + (cw - self.fonts.width(&t, px, Style::Regular)) / 2.0 } else { cx0 + 6.0 * s };
+                    if y0 >= ry - 0.5 && y1 <= ry + rh + 0.5 {
+                        text_mid(&mut self.fonts, pm, &t, tx, ry + rh / 2.0, px, col, Style::Regular);
+                    }
+                }
+                hits.push(Hit { x, y: y0, w: inner_w, h: y1 - y0, act: if panel == 0 { Act::CompRow(idx) } else { Act::NetRow(idx) } });
+            }
+        }
+        // column separators over the rows
+        for (i, &(cx0, _cw)) in xs.iter().enumerate().skip(1) {
+            gfx::vline(pm, cx0, area_y, area_h, 0xE3E3E3);
+            let _ = i;
+        }
+        // header (drawn last so rows scrolled underneath are hidden)
+        gfx::fill_rect(pm, x, y, inner_w + sw, hh, 0xFFFFFF);
+        gfx::hline(pm, x, y + hh - 1.0, inner_w + sw, 0xD9D9D9);
+        for (i, c) in cols.iter().enumerate() {
+            let (cx0, cw) = xs[i];
+            if i > 0 {
+                gfx::vline(pm, cx0, y + 3.0 * s, hh - 6.0 * s, 0xE3E3E3);
+            }
+            if c.0.is_empty() {
+                continue;
+            }
+            let tw = self.fonts.width(c.0, px, Style::Regular);
+            let tx = if c.2 { cx0 + (cw - tw) / 2.0 } else { cx0 + 6.0 * s };
+            text_mid(&mut self.fonts, pm, c.0, tx, y + hh / 2.0, px, 0x000000, Style::Regular);
+            if sort.0 as usize == i {
+                let ax = (tx + tw + 8.0 * s).min(cx0 + cw - 6.0 * s);
+                let ay = y + hh / 2.0;
+                let d = 3.5 * s;
+                let (y_far, y_near) = if sort.1 { (ay + d / 2.0, ay - d / 2.0) } else { (ay - d / 2.0, ay + d / 2.0) };
+                gfx::line(pm, ax - d, y_far, ax, y_near, 1.2 * s, 0x808080, false);
+                gfx::line(pm, ax, y_near, ax + d, y_far, 1.2 * s, 0x808080, false);
+            }
+            hits.push(Hit { x: cx0, y, w: cw, h: hh, act: Act::Sort(panel, i as u8) });
+        }
+        self.hits.extend(hits);
+    }
+
     fn draw_comp_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
-        let lh = 16.0 * s;
-        let (head, nrows, mut scroll, sel_pin) = {
+        let (rf, desc, n, head_sel) = {
             let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return };
-            (b.comp_head.clone(), b.comp_rows.len(), b.scroll[0], b.view.sel_pin)
+            (b.comp_ref.clone(), b.comp_desc.clone(), b.comp_rows.len(), b.head_sel)
         };
-        let mut cy = y + 4.0 * s;
-        if head.is_empty() {
-            text_mid(&mut self.fonts, pm, "Select a component", x + 6.0 * s, cy + lh / 2.0, px, 0x707070, Style::Regular);
+        let mut cy = y + 8.0 * s;
+        if rf.is_empty() {
+            text_mid(&mut self.fonts, pm, "Select a component", x + 8.0 * s, cy + 8.0 * s, px, 0x707070, Style::Regular);
             return;
         }
-        for (t, bold) in &head {
-            let st = if *bold { Style::Bold } else { Style::Regular };
-            let t = self.fonts.ellipsize(t, px, st, w - 8.0 * s);
-            text_mid(&mut self.fonts, pm, &t, x + 4.0 * s, cy + lh / 2.0, px, 0x000000, st);
+        // part name: bold red text in a grey button-like box
+        let big = 15.0 * s;
+        let name_w = self.fonts.width(&rf, big, Style::Bold);
+        let bw = (name_w + 24.0 * s).min(w - 16.0 * s).max(40.0 * s);
+        let bh = 26.0 * s;
+        let bx = x + 8.0 * s;
+        gfx::fill_rect(pm, bx, cy, bw, bh, if head_sel == Some(0) { 0xB3D7FF } else { 0xE1E1E1 });
+        gfx::stroke_rect(pm, bx + 0.5, cy + 0.5, bw - 1.0, bh - 1.0, 0xADADAD);
+        let t = self.fonts.ellipsize(&rf, big, Style::Bold, bw - 12.0 * s);
+        let tw = self.fonts.width(&t, big, Style::Bold);
+        text_mid(&mut self.fonts, pm, &t, bx + (bw - tw) / 2.0, cy + bh / 2.0, big, 0xE00000, Style::Bold);
+        self.hits.push(Hit { x: bx, y: cy, w: bw, h: bh, act: Act::HeadSel(0) });
+        cy += bh + 10.0 * s;
+        // description (wrapped, up to 3 lines)
+        let lines = wrap_text(&mut self.fonts, &desc, px, w - 16.0 * s, 3);
+        let lh = 16.0 * s;
+        let dy0 = cy;
+        for l in &lines {
+            if head_sel == Some(2) {
+                let lw = self.fonts.width(l, px, Style::Regular);
+                gfx::fill_rect(pm, x + 8.0 * s, cy, lw.max(1.0), lh, 0xB3D7FF);
+            }
+            text_mid(&mut self.fonts, pm, l, x + 8.0 * s, cy + lh / 2.0, px, 0x000000, Style::Regular);
             cy += lh;
         }
-        cy += 4.0 * s;
-        let title = if let Some(Tab::Board(b)) = self.tabs.get(self.cur) { format!("Pins ({})  click a row \u{2192} focus pin on canvas", b.comp_rows.len()) } else { String::new() };
-        let t = self.fonts.ellipsize(&title, px, Style::Regular, w - 8.0 * s);
-        text_mid(&mut self.fonts, pm, &t, x + 4.0 * s, cy + lh / 2.0, px, 0x404040, Style::Regular);
-        cy += lh + 2.0 * s;
-        // header
-        let hh = 20.0 * s;
-        gfx::fill_rect(pm, x + 1.0, cy, w - 2.0, hh, 0xF0F0F0);
-        gfx::hline(pm, x + 1.0, cy + hh - 1.0, w - 2.0, 0xD9D9D9);
-        let col2 = x + (w * 0.38).max(40.0 * s);
-        text_mid(&mut self.fonts, pm, "Pin", x + 6.0 * s, cy + hh / 2.0, px, 0x000000, Style::Regular);
-        text_mid(&mut self.fonts, pm, "Net", col2 + 6.0 * s, cy + hh / 2.0, px, 0x000000, Style::Regular);
-        gfx::vline(pm, col2, cy, hh, 0xD9D9D9);
-        cy += hh;
-        let area_h = (y + h - cy - 2.0).max(10.0);
-        let (first, off, vis, sw) = self.list_area(pm, 0, x + 1.0, cy, w - 2.0, area_h, nrows, &mut scroll);
-        let rh = ROW_H * s;
-        let mut hits: Vec<Hit> = Vec::new();
-        {
-            let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) else { return };
-            b.scroll[0] = scroll;
-            for k in 0..vis {
-                let idx = first + k;
-                if idx >= nrows {
-                    break;
-                }
-                let ry = cy + off + k as f32 * rh;
-                if ry + rh < cy || ry > cy + area_h {
-                    continue;
-                }
-                let r = &b.comp_rows[idx];
-                let selr = Some(r.pin_idx) == sel_pin;
-                let (c0, c1) = (x + 1.0, x + w - 1.0 - sw);
-                let hov = self.mouse.0 >= c0 && self.mouse.0 < c1 && self.mouse.1 >= ry.max(cy) && self.mouse.1 < (ry + rh).min(cy + area_h) && ry >= cy - 0.5;
-                if selr {
-                    gfx::fill_rect(pm, c0, ry, c1 - c0, rh, ROW_SEL);
-                } else if hov {
-                    gfx::fill_rect(pm, c0, ry, c1 - c0, rh, 0xE5F3FB);
-                }
-                let (col, st) = if selr { (0xFFFFFF, Style::MonoBold) } else { (0x000000, Style::Mono) };
-                let p1 = self.fonts.ellipsize(&r.pin, px, st, col2 - x - 8.0 * s);
-                let p2 = self.fonts.ellipsize(&r.net, px, st, c1 - col2 - 8.0 * s);
-                text_mid(&mut self.fonts, pm, &p1, x + 6.0 * s, ry + rh / 2.0, px, col, st);
-                text_mid(&mut self.fonts, pm, &p2, col2 + 6.0 * s, ry + rh / 2.0, px, col, st);
-                let (hy, hh2) = (ry.max(cy), (ry + rh).min(cy + area_h) - ry.max(cy));
-                if hh2 > 0.0 {
-                    hits.push(Hit { x: c0, y: hy, w: c1 - c0, h: hh2, act: Act::CompRow(r.pin_idx) });
-                }
-            }
+        if !lines.is_empty() {
+            self.hits.push(Hit { x: x + 8.0 * s, y: dy0, w: w - 16.0 * s, h: lh * lines.len() as f32, act: Act::HeadSel(2) });
         }
-        self.hits.extend(hits);
-        // mask any row spill below the area
-        gfx::fill_rect(pm, x + 1.0, y + h - 2.0, w - 2.0, 1.0, 0xFFFFFF);
+        cy += 8.0 * s;
+        let cols = [("Pin", 62.0f32, true), ("NetName", 0.0, false)];
+        let th = (y + h - cy - 8.0 * s).max(30.0);
+        self.draw_tree(pm, 0, x + 8.0 * s, cy, w - 16.0 * s, th, &cols, n);
     }
 
     fn draw_net_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
-        let (title, meta, nrows, mut scroll, sel_pin) = {
+        let (title, n, head_sel) = {
             let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return };
-            (b.net_title.clone(), b.net_meta.clone(), b.net_rows.len(), b.scroll[1], b.view.sel_pin)
+            (b.net_title.clone(), b.net_rows.len(), b.head_sel)
         };
-        let mut cy = y + 4.0 * s;
+        let mut cy = y + 8.0 * s;
         if title.is_empty() {
-            text_mid(&mut self.fonts, pm, "Select a net", x + 6.0 * s, cy + 8.0 * s, px, 0x707070, Style::Regular);
+            text_mid(&mut self.fonts, pm, "Select a net", x + 8.0 * s, cy + 8.0 * s, px, 0x707070, Style::Regular);
             return;
         }
-        let t = self.fonts.ellipsize(&title, 14.0 * s, Style::Bold, w - 8.0 * s);
-        text_mid(&mut self.fonts, pm, &t, x + 4.0 * s, cy + 10.0 * s, 14.0 * s, 0x000000, Style::Bold);
-        cy += 22.0 * s;
-        let t = self.fonts.ellipsize(&meta, px, Style::Regular, w - 8.0 * s);
-        text_mid(&mut self.fonts, pm, &t, x + 4.0 * s, cy + 8.0 * s, px, 0x404040, Style::Regular);
-        cy += 20.0 * s;
-        let hh = 20.0 * s;
-        gfx::fill_rect(pm, x + 1.0, cy, w - 2.0, hh, 0xF0F0F0);
-        gfx::hline(pm, x + 1.0, cy + hh - 1.0, w - 2.0, 0xD9D9D9);
-        let cols = [("Component", 74.0f32), ("Pin", 46.0), ("L", 24.0), ("Device", 130.0), ("Shape", 160.0)];
-        let mut cx = x + 1.0;
-        let mut xs = [0.0f32; 5];
-        for (i, (name, cw)) in cols.iter().enumerate() {
-            xs[i] = cx;
-            text_mid(&mut self.fonts, pm, name, cx + 5.0 * s, cy + hh / 2.0, px, 0x000000, Style::Regular);
-            cx += cw * s;
-            gfx::vline(pm, cx - 1.0, cy, hh, 0xD9D9D9);
+        let big = 14.0 * s;
+        let t = self.fonts.ellipsize(&title, big, Style::Bold, w - 16.0 * s);
+        let tw = self.fonts.width(&t, big, Style::Bold);
+        let th = 20.0 * s;
+        if head_sel == Some(1) {
+            gfx::fill_rect(pm, x + 8.0 * s, cy, tw.max(1.0), th, 0xB3D7FF);
         }
-        cy += hh;
-        let area_h = (y + h - cy - 2.0).max(10.0);
-        let (first, off, vis, sw) = self.list_area(pm, 1, x + 1.0, cy, w - 2.0, area_h, nrows, &mut scroll);
-        let rh = ROW_H * s;
-        let mut hits: Vec<Hit> = Vec::new();
-        {
-            let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) else { return };
-            b.scroll[1] = scroll;
-            for k in 0..vis {
-                let idx = first + k;
-                if idx >= nrows {
-                    break;
-                }
-                let ry = cy + off + k as f32 * rh;
-                if ry + rh < cy || ry > cy + area_h {
-                    continue;
-                }
-                let r = &b.net_rows[idx];
-                let selr = Some(r.pin_idx) == sel_pin;
-                let (c0, c1) = (x + 1.0, x + w - 1.0 - sw);
-                let hov = self.mouse.0 >= c0 && self.mouse.0 < c1 && self.mouse.1 >= ry.max(cy) && self.mouse.1 < (ry + rh).min(cy + area_h);
-                if selr {
-                    gfx::fill_rect(pm, c0, ry, c1 - c0, rh, ROW_SEL);
-                } else if hov {
-                    gfx::fill_rect(pm, c0, ry, c1 - c0, rh, 0xE5F3FB);
-                }
-                let col = if selr { 0xFFFFFF } else if r.bottom { ROW_BOTTOM_TEXT } else { 0x000000 };
-                let cells = [r.refdes.clone(), r.pin.clone(), r.layer.to_string(), r.device.clone(), r.shape.clone()];
-                for (i, cell) in cells.iter().enumerate() {
-                    let t = self.fonts.ellipsize(cell, px, Style::Regular, cols[i].1 * s - 8.0 * s);
-                    if xs[i] < c1 {
-                        text_mid(&mut self.fonts, pm, &t, xs[i] + 5.0 * s, ry + rh / 2.0, px, col, Style::Regular);
-                    }
-                }
-                let (hy, hh2) = (ry.max(cy), (ry + rh).min(cy + area_h) - ry.max(cy));
-                if hh2 > 0.0 {
-                    hits.push(Hit { x: c0, y: hy, w: c1 - c0, h: hh2, act: Act::NetRow(r.pin_idx) });
-                }
-            }
-        }
-        self.hits.extend(hits);
+        text_mid(&mut self.fonts, pm, &t, x + 8.0 * s, cy + th / 2.0, big, 0xE00000, Style::Bold);
+        self.hits.push(Hit { x: x + 8.0 * s, y: cy, w: (w - 16.0 * s).min(tw.max(20.0 * s)), h: th, act: Act::HeadSel(1) });
+        cy += th + 10.0 * s;
+        let cols = [("", 24.0f32, true), ("Ref", 62.0, false), ("Pin", 48.0, true), ("Info", 0.0, false)];
+        let tree_h = (y + h - cy - 8.0 * s).max(30.0);
+        self.draw_tree(pm, 1, x + 8.0 * s, cy, w - 16.0 * s, tree_h, &cols, n);
     }
 
     fn draw_home(&mut self, pm: &mut Pixmap, top: f32) {
@@ -1338,11 +1428,7 @@ impl App {
         match p.which {
             0 => self.commit_comp(&item),
             1 => self.commit_net(&item),
-            _ => {
-                if let Some(b) = self.board() {
-                    b.view.set_layer(if item == "BOTTOM" { Layer::Bottom } else { Layer::Top });
-                }
-            }
+            _ => {}
         }
     }
 
@@ -1364,6 +1450,23 @@ impl App {
             self.panel_w = pw0 + dx;
             return;
         }
+        if let Some(panel) = self.row_drag {
+            let row = match self.hit_at(self.mouse.0, self.mouse.1) {
+                Some(Act::CompRow(i)) if panel == 0 => Some(i),
+                Some(Act::NetRow(i)) if panel == 1 => Some(i),
+                _ => None,
+            };
+            if let Some(i) = row {
+                if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
+                    if let Some((p, a, _)) = b.sel_rows {
+                        if p == panel {
+                            b.sel_rows = Some((p, a, i));
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let s = self.s;
         if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
             let (cx0, cy0, cw, ch) = b.last_canvas;
@@ -1382,15 +1485,7 @@ impl App {
                 }
                 b.hover = None;
             } else if in_canvas {
-                if b.view.measure_mode {
-                    if b.view.measure_pts.len() == 1 {
-                        let p = b.view.unproject(lx, ly);
-                        b.view.measure_hover = Some(p);
-                    }
-                    b.hover = None;
-                } else {
-                    b.hover = b.view.hover_hit(lx, ly);
-                }
+                b.hover = b.view.hover_hit(lx, ly);
             } else {
                 b.hover = None;
             }
@@ -1435,7 +1530,7 @@ impl App {
             let keep = matches!(act, Some(Act::PopupItem(_)) | Some(Act::PopupArea) | Some(Act::Thumb(2)) | Some(Act::Track(2)));
             if !keep {
                 self.popup = None;
-                if matches!(act, Some(Act::LayerBox) | Some(Act::CompDrop) | Some(Act::NetDrop)) {
+                if matches!(act, Some(Act::CompDrop) | Some(Act::NetDrop)) {
                     // toggling: the click that closed it should not reopen
                     return;
                 }
@@ -1501,13 +1596,6 @@ impl App {
                 self.focus = Some(which);
                 self.open_entry_popup(which, true);
             }
-            Act::LayerBox => {
-                let h = self.hits.iter().find(|h| h.act == Act::LayerBox).copied();
-                if let Some(h) = h {
-                    let cur = self.board().map(|b| b.view.layer.as_str().to_string()).unwrap_or_default();
-                    self.open_popup(2, vec!["TOP".into(), "BOTTOM".into()], h.x, h.y + h.h, h.w, &cur);
-                }
-            }
             Act::PopupItem(i) => self.popup_commit(i),
             Act::PopupArea => {}
             Act::Mirror => self.on_board(|b| b.view.toggle_mirror()),
@@ -1516,12 +1604,17 @@ impl App {
             Act::Reset => self.on_board(|b| b.view.reset_view()),
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             Act::Pads => self.on_board(toggle_pads),
-            Act::Traces => self.on_board(|b| b.traces = !b.traces),
-            Act::Measure => self.on_board(toggle_measure),
+            Act::Top => self.on_board(|b| b.view.set_layer(Layer::Top)),
+            Act::Bottom => self.on_board(|b| b.view.set_layer(Layer::Bottom)),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
-            Act::CompRow(pi) | Act::NetRow(pi) => {
+            Act::CompRow(idx) | Act::NetRow(idx) => {
                 let from_net = matches!(act, Act::NetRow(_));
+                let panel = if from_net { 1 } else { 0 };
+                self.row_drag = Some(panel);
                 self.on_board(|b| {
+                    let pi = if from_net { b.net_rows.get(idx).map(|r| r.pin_idx) } else { b.comp_rows.get(idx).map(|r| r.pin_idx) };
+                    let Some(pi) = pi else { return };
+                    b.head_sel = None;
                     if from_net {
                         let ci = b.view.board.pins[pi].comp as usize;
                         b.view.select_comp(Some(ci), false);
@@ -1532,8 +1625,24 @@ impl App {
                         b.view.select_pin(Some(pi), true);
                         b.sync_net_from_pin(pi);
                     }
+                    // sync_net_from_pin may rebuild the Net list (clears its selection)
+                    b.sel_rows = Some((panel, idx, idx));
                 });
             }
+            Act::Sort(panel, col) => self.on_board(|b| {
+                b.sel_rows = None;
+                if panel == 0 {
+                    b.comp_sort = if b.comp_sort.0 == col { (col, !b.comp_sort.1) } else { (col, true) };
+                    b.sort_comp();
+                } else {
+                    b.net_sort = if b.net_sort.0 == col { (col, !b.net_sort.1) } else { (col, true) };
+                    b.sort_net();
+                }
+            }),
+            Act::HeadSel(k) => self.on_board(|b| {
+                b.head_sel = Some(k);
+                b.sel_rows = None;
+            }),
             Act::Canvas => {
                 if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
                     b.mouse = (x - b.last_canvas.0 as f64, y - b.last_canvas.1 as f64);
@@ -1591,6 +1700,7 @@ impl App {
     pub fn mouse_up(&mut self, x: f64, y: f64) {
         self.thumb = None;
         self.sash_drag = None;
+        self.row_drag = None;
         let _ = (x, y);
         let mut result: Option<ClickResult> = None;
         if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
@@ -1705,11 +1815,68 @@ impl App {
                 }
                 _ => {}
             }
+            let k = text.to_lowercase();
             if let Some(which) = self.focus {
-                if text.eq_ignore_ascii_case("a") {
-                    if let Some(b) = self.board() {
-                        if which == 0 { b.comp.select_all() } else { b.net.select_all() }
+                // text boxes: select all / copy / cut / paste through the clipboard
+                match k.as_str() {
+                    "a" => {
+                        if let Some(b) = self.board() {
+                            if which == 0 { b.comp.select_all() } else { b.net.select_all() }
+                        }
                     }
+                    "c" | "x" => {
+                        let cut = k == "x";
+                        let mut changed = false;
+                        if let Some(b) = self.board() {
+                            let e = if which == 0 { &mut b.comp } else { &mut b.net };
+                            let sel = e.selected_text();
+                            let t = if sel.is_empty() { e.text.clone() } else { sel };
+                            if !t.is_empty() {
+                                clip::set_text(&t);
+                            }
+                            if cut && e.delete_sel() {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.open_entry_popup(which, false);
+                        }
+                    }
+                    "v" => {
+                        if let Some(t) = clip::get_text() {
+                            let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                            let t = t.trim().to_string();
+                            if !t.is_empty() {
+                                if let Some(b) = self.board() {
+                                    let e = if which == 0 { &mut b.comp } else { &mut b.net };
+                                    e.insert(&t);
+                                }
+                                self.open_entry_popup(which, false);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if self.cur != 0 {
+                // list panels: copy the selected text / rows, select all rows
+                match k.as_str() {
+                    "c" => {
+                        let t = match self.tabs.get(self.cur) {
+                            Some(Tab::Board(b)) => b.panel_copy_text(),
+                            _ => None,
+                        };
+                        if let Some(t) = t {
+                            clip::set_text(&t);
+                        }
+                    }
+                    "a" => self.on_board(|b| {
+                        b.head_sel = None;
+                        let (panel, n) = if b.info_tab == 0 { (0u8, b.comp_rows.len()) } else { (1u8, b.net_rows.len()) };
+                        if n > 0 {
+                            b.sel_rows = Some((panel, 0, n - 1));
+                        }
+                    }),
+                    _ => {}
                 }
             }
             return;
@@ -1748,9 +1915,8 @@ impl App {
         };
         match (named, key.as_str()) {
             (Some(NamedK::Escape), _) => self.on_board(|b| {
-                if b.view.measure_mode {
-                    b.view.clear_measurement();
-                }
+                b.sel_rows = None;
+                b.head_sel = None;
             }),
             (Some(NamedK::Home), _) => self.on_board(|b| b.view.reset_view()),
             (_, " ") => self.on_board(|b| {
@@ -1761,12 +1927,9 @@ impl App {
                 let l = if b.view.layer == Layer::Top { Layer::Bottom } else { Layer::Top };
                 b.view.set_layer(l);
             }),
-            (_, "t") => self.on_board(|b| b.traces = !b.traces),
-            (_, "d") => self.on_board(toggle_measure),
             (_, "p") => self.on_board(toggle_pads),
             (_, "i") => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             (_, "m") => self.on_board(|b| b.view.toggle_mirror()),
-            (_, "v") => self.on_board(|b| b.view.proto_style = !b.view.proto_style),
             (_, "r") => self.on_board(|b| b.view.rotate(-1)),
             _ => {}
         }
@@ -1884,22 +2047,15 @@ fn toggle_pads(b: &mut BoardTab) {
     b.view.show_all_pins = b.pads;
 }
 
-fn toggle_measure(b: &mut BoardTab) {
-    let on = !b.view.measure_mode;
-    if on {
-        b.view.sel_comp = None;
-        b.view.sel_pin = None;
-    }
-    b.view.set_measure_mode(on);
-}
-
 fn draw_tooltip(pm: &mut Pixmap, fonts: &mut Fonts, header: &str, lines: &[String], mx: f32, my: f32, s: f32) {
     let px = 12.0 * s;
     let pad = 6.0 * s;
-    let lh = fonts.line_height(px, Style::Mono) + 1.0;
+    let lh = fonts.line_height(px, Style::Regular) + 1.0;
     let mut w = fonts.width(header, px, Style::Bold);
     for l in lines {
-        w = w.max(fonts.width(l, px, Style::Mono));
+        if l != TIP_RULE {
+            w = w.max(fonts.width(l, px, Style::Regular));
+        }
     }
     let h = lh * (lines.len() as f32 + 1.0) + 2.0 * pad;
     let w = w + 2.0 * pad;
@@ -1915,7 +2071,12 @@ fn draw_tooltip(pm: &mut Pixmap, fonts: &mut Fonts, header: &str, lines: &[Strin
     gfx::stroke_rect(pm, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 0x000000);
     text_mid(fonts, pm, header, x + pad, y + pad + lh / 2.0, px, 0x000000, Style::Bold);
     for (i, l) in lines.iter().enumerate() {
-        text_mid(fonts, pm, l, x + pad, y + pad + lh * (i as f32 + 1.5), px, 0x000000, Style::Mono);
+        let cy = y + pad + lh * (i as f32 + 1.5);
+        if l == TIP_RULE {
+            gfx::hline(pm, x + pad, cy.round(), w - 2.0 * pad, 0x808080);
+        } else {
+            text_mid(fonts, pm, l, x + pad, cy, px, 0x000000, Style::Regular);
+        }
     }
 }
 

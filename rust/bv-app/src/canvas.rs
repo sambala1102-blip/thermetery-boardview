@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Thermetery Technology LLC
 
 //! The board canvas: view state (zoom, pan, rotation, mirror, layer),
-//! selection, hit-testing, measurement and drawing. A port of the shared
+//! selection, hit-testing and drawing. A port of the shared
 //! behaviour in `src/board_canvas.py` (CanvasCommon + BoardCanvasGL), with
 //! the same constants and rules.
 
@@ -21,8 +21,6 @@ pub const PIN_NAME: u32 = 0xFFFFFF;
 pub const PAD_RING: u32 = 0xD0D0D0;
 pub const NET_PIN: u32 = 0xFFF000;
 pub const NET_COMP: u32 = 0xFFE800;
-pub const STATUS_TEXT: u32 = 0xCCCCCC;
-const MEAS_COLOR: u32 = 0xFFD24D;
 
 // ---- constants ---------------------------------------------------------
 pub const MIN_ZOOM: f64 = 0.4;
@@ -33,7 +31,7 @@ const CLICK_RADIUS_PX: f64 = 18.0;
 const PIN_CLICK_RADIUS_PX: f64 = 10.0;
 const NEAR_MISS_PX: f64 = 6.0;
 const PAD_PITCH_FRAC_ALL: f64 = 0.30;
-const PAD_RING_MIN_R: f64 = 3.0;
+const PAD_RING_MIN_R: f64 = 2.0;
 const PAD_NAME_MIN_R: f64 = 7.0;
 const DOT_RADIUS: f64 = 1.4;
 const LABEL_MIN_PX: f64 = 7.0;
@@ -45,11 +43,13 @@ const PAD: f64 = 12.0;
 
 pub const DRAG_THRESHOLD: f64 = DRAG_THRESHOLD_PX;
 
+/// Tooltip body line that stands for a horizontal rule.
+pub const TIP_RULE: &str = "\u{1}";
+
 /// What a click did, so the window can update panels and search boxes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClickResult {
     None,
-    Measure,
     Component(usize),
     Pin(usize),
     Blank,
@@ -83,14 +83,8 @@ pub struct BoardView {
     pub sel_comp: Option<usize>,
     pub sel_pin: Option<usize>,
     pub sel_net: Option<usize>,
-    pub measure_mode: bool,
-    pub measure_pts: Vec<(f64, f64)>,
-    pub measure_hover: Option<(f64, f64)>,
     pub hover_enabled: bool,
     pub show_all_pins: bool,
-    /// First-prototype look: frame = pin bbox + pad radius, rings from 1.5 px.
-    pub proto_style: bool,
-    proto_r: Vec<f64>,
     pub w: f64,
     pub h: f64,
     proj: Proj,
@@ -144,13 +138,8 @@ impl BoardView {
             sel_comp: None,
             sel_pin: None,
             sel_net: None,
-            measure_mode: false,
-            measure_pts: Vec::new(),
-            measure_hover: None,
             hover_enabled: true,
             show_all_pins: false,
-            proto_style: true,
-            proto_r: Vec::new(),
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -376,7 +365,7 @@ impl BoardView {
 
     // ------------------------------------------------------------ pads overlay
 
-    const ALL_PINS_MIN_PITCH_PX: f64 = 3.0;
+    const ALL_PINS_MIN_PITCH_PX: f64 = 2.0;
     const ALL_PINS_MAX_VISIBLE: f64 = 4000.0;
 
     /// Components whose pads the "Pads" overlay shows/accepts clicks on:
@@ -390,11 +379,7 @@ impl BoardView {
             if c.layer != self.layer || c.pin_count == 0 {
                 continue;
             }
-            if self.proto_style && self.proto_r.len() == self.board.components.len() {
-                if self.proto_r[i] * ppu < 1.5 {
-                    continue;
-                }
-            } else if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
+            if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
                 continue;
             }
             let p0 = self.project(c.bbox[0], c.bbox[1]);
@@ -451,44 +436,7 @@ impl BoardView {
 
     // ------------------------------------------------------------ polygons
 
-    /// Pad radius in board units (first prototype's rule: 0.4 x the
-    /// smallest pin distance, clamped 3..40 mils, 12 for 1-pin parts).
-    fn compute_proto_r(board: &bv_core::Board) -> Vec<f64> {
-        board
-            .components
-            .iter()
-            .map(|c| {
-                let pins = board.comp_pins(c);
-                if pins.len() < 2 {
-                    return 12.0;
-                }
-                let n = pins.len().min(100);
-                let mut best = f64::MAX;
-                for i in 0..n {
-                    for j in (i + 1)..n {
-                        let d = ((pins[i].x - pins[j].x).powi(2) + (pins[i].y - pins[j].y).powi(2)).sqrt();
-                        if d > 0.0 && d < best {
-                            best = d;
-                        }
-                    }
-                }
-                if best == f64::MAX { 12.0 } else { (best * 0.4).clamp(3.0, 40.0) }
-            })
-            .collect()
-    }
-
     fn poly_screen(&self, ci: usize) -> Option<[(f64, f64); 4]> {
-        if self.proto_style && self.proto_r.len() == self.board.components.len() {
-            let c = &self.board.components[ci];
-            let r = self.proto_r[ci];
-            let b = [c.bbox[0] - r, c.bbox[1] - r, c.bbox[2] + r, c.bbox[3] + r];
-            return Some([
-                self.project(b[0], b[1]),
-                self.project(b[2], b[1]),
-                self.project(b[2], b[3]),
-                self.project(b[0], b[3]),
-            ]);
-        }
         let p = self.board.components[ci].poly?;
         Some([
             self.project(p[0][0], p[0][1]),
@@ -518,7 +466,8 @@ impl BoardView {
     fn pin_reach_px(&self, ci: usize) -> f64 {
         let c = &self.board.components[ci];
         let pad = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
-        PIN_CLICK_RADIUS_PX.max(pad)
+        // the whole ring (plus a little slack) counts as the pin
+        PIN_CLICK_RADIUS_PX.max(pad * 1.15 + 1.0)
     }
 
     /// Index (into `board.pins`) of the pin of component `ci` under (cx, cy).
@@ -642,19 +591,6 @@ impl BoardView {
 
     /// Plain click (no drag) at canvas pixel (cx, cy).
     pub fn click(&mut self, cx: f64, cy: f64) -> ClickResult {
-        if self.measure_mode {
-            let p = self.unproject(cx, cy);
-            if self.measure_pts.len() >= 2 {
-                self.measure_pts = vec![p];
-                self.measure_hover = None;
-            } else {
-                self.measure_pts.push(p);
-                if self.measure_pts.len() == 2 {
-                    self.measure_hover = None;
-                }
-            }
-            return ClickResult::Measure;
-        }
         if let Some(ci) = self.sel_comp {
             if self.board.components[ci].layer == self.layer {
                 if let Some(pi) = self.find_pin_at(ci, cx, cy) {
@@ -708,58 +644,6 @@ impl BoardView {
         Some((ci, pi))
     }
 
-    pub fn set_measure_mode(&mut self, on: bool) {
-        if self.measure_mode == on {
-            return;
-        }
-        self.measure_mode = on;
-        self.measure_pts.clear();
-        self.measure_hover = None;
-    }
-
-    pub fn clear_measurement(&mut self) {
-        self.measure_pts.clear();
-        self.measure_hover = None;
-    }
-
-    pub fn measure_distance(&self) -> Option<f64> {
-        if self.measure_pts.len() < 2 {
-            return None;
-        }
-        let (a, b) = (self.measure_pts[0], self.measure_pts[1]);
-        Some(((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt())
-    }
-
-    pub fn measure_preview(&self) -> Option<f64> {
-        if self.measure_pts.len() != 1 {
-            return None;
-        }
-        let a = self.measure_pts[0];
-        let b = self.measure_hover?;
-        Some(((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt())
-    }
-
-    pub fn format_distance(&self, d: f64) -> String {
-        let mm = d / self.board.units_per_mm;
-        let mil = mm * 39.3701;
-        if mm >= 1.0 {
-            format!("{:.3} mm  ({:.1} mil)", mm, mil)
-        } else {
-            format!("{:.1} um  ({:.2} mil)", mm * 1000.0, mil)
-        }
-    }
-
-    pub fn measure_status_text(&self) -> String {
-        let readout = if let Some(d) = self.measure_distance() {
-            format!("measured: {}", self.format_distance(d))
-        } else if let Some(d) = self.measure_preview() {
-            format!("preview: {} (click for 2nd pt)", self.format_distance(d))
-        } else {
-            "click first point".to_string()
-        };
-        format!("Measure  \u{2022}  {readout}  \u{2022}  Esc clears  \u{2022}  D exits")
-    }
-
     // ------------------------------------------------------------ net sets
 
     fn net_components(&mut self) -> &Vec<usize> {
@@ -799,9 +683,6 @@ impl BoardView {
 
     /// Draw the whole canvas into `pm` (canvas-local coordinates).
     pub fn draw(&mut self, pm: &mut Pixmap, fonts: &mut Fonts) {
-        if self.proto_r.len() != self.board.components.len() {
-            self.proto_r = Self::compute_proto_r(&self.board);
-        }
         let (w, h) = (pm.width() as f64, pm.height() as f64);
         pm.fill(tiny_skia::Color::BLACK);
         let layer = self.layer;
@@ -886,15 +767,6 @@ impl BoardView {
                 self.draw_pins(pm, fonts, ci, w, h);
             }
         }
-
-        if self.measure_mode {
-            let txt = self.measure_status_text();
-            let (a, _) = fonts.ascent_descent(9.0, Style::Bold);
-            fonts.draw(pm, &txt, 8.0, 8.0 + a, 9.0, STATUS_TEXT, Style::Bold);
-            if !self.measure_pts.is_empty() || self.measure_hover.is_some() {
-                self.draw_measure(pm, fonts);
-            }
-        }
     }
 
     fn draw_selected_comp(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, dot_r: f32) {
@@ -972,13 +844,8 @@ impl BoardView {
 
     fn draw_pins(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, w: f64, h: f64) {
         let c = &self.board.components[ci];
-        let proto = self.proto_style && self.proto_r.len() == self.board.components.len();
-        let pin_r = if proto {
-            self.proto_r[ci] * self.ppu()
-        } else {
-            pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL)
-        };
-        let ring_on = pin_r >= if proto { 1.5 } else { PAD_RING_MIN_R };
+        let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
+        let ring_on = pin_r >= PAD_RING_MIN_R;
         let name_px = Self::pad_name_px(c.max_pin_name_len, pin_r);
         for pi in c.pin_start..c.pin_start + c.pin_count {
             let p = &self.board.pins[pi as usize];
@@ -1007,47 +874,6 @@ impl BoardView {
                 let baseline = sy as f32 + (a - d) / 2.0;
                 fonts.draw(pm, &p.name, (sx + pin_r + 4.0) as f32, baseline, px, PIN_NAME, Style::Bold);
             }
-        }
-    }
-
-    fn draw_measure(&self, pm: &mut Pixmap, fonts: &mut Fonts) {
-        let mut endpoints = self.measure_pts.clone();
-        if endpoints.len() == 1 {
-            if let Some(h) = self.measure_hover {
-                endpoints.push(h);
-            }
-        }
-        const DOT_R: f32 = 4.0;
-        for &(x, y) in &self.measure_pts {
-            let (sx, sy) = self.project(x, y);
-            gfx::fill_circle(pm, sx as f32, sy as f32, DOT_R, MEAS_COLOR);
-            gfx::stroke_circle(pm, sx as f32, sy as f32, DOT_R, 1.0, 0x000000);
-        }
-        if endpoints.len() == 2 {
-            let (x1, y1) = endpoints[0];
-            let (x2, y2) = endpoints[1];
-            let (sx1, sy1) = self.project(x1, y1);
-            let (sx2, sy2) = self.project(x2, y2);
-            gfx::line(pm, sx1 as f32, sy1 as f32, sx2 as f32, sy2 as f32, 4.0, 0x000000, true);
-            gfx::line(pm, sx1 as f32, sy1 as f32, sx2 as f32, sy2 as f32, 2.0, MEAS_COLOR, true);
-            if self.measure_pts.len() == 1 {
-                gfx::stroke_circle(pm, sx2 as f32, sy2 as f32, DOT_R, 2.0, MEAS_COLOR);
-            }
-            let d = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
-            let label = self.format_distance(d);
-            let (mx, my) = ((sx1 + sx2) / 2.0, (sy1 + sy2) / 2.0);
-            let (dx, dy) = (sx2 - sx1, sy2 - sy1);
-            let seg = (dx * dx + dy * dy).sqrt().max(1.0);
-            let (tx, ty) = (mx + (-dy / seg) * 14.0, my + (dx / seg) * 14.0);
-            let px = 9.0f32;
-            let tw = fonts.width(&label, px, Style::Bold) as f64;
-            let (a, d2) = fonts.ascent_descent(px, Style::Bold);
-            let th = (a + d2) as f64;
-            let pad = 3.0;
-            let (bx0, by0) = (tx - tw / 2.0 - pad, ty - th / 2.0 - pad);
-            gfx::fill_rect(pm, bx0 as f32, by0 as f32, (tw + 2.0 * pad) as f32, (th + 2.0 * pad) as f32, 0x1A1A1A);
-            gfx::stroke_rect(pm, bx0 as f32, by0 as f32, (tw + 2.0 * pad) as f32, (th + 2.0 * pad) as f32, MEAS_COLOR);
-            fonts.draw(pm, &label, (tx - tw / 2.0) as f32, (by0 + pad) as f32 + a, px, MEAS_COLOR, Style::Bold);
         }
     }
 
@@ -1080,12 +906,12 @@ impl BoardView {
         lines.push(format!(" Pin: {}", pin.name));
         lines.push(format!(" Net: {}", if net.is_empty() { "-" } else { &net }));
         lines.push(format!(" Info: {}", if c.device.is_empty() { "\u{2014}" } else { &c.device }));
-        lines.push("\u{2500}".repeat(22));
+        lines.push(TIP_RULE.to_string());
         if lo > 0 {
             lines.push("  ...".to_string());
         }
         for r in &rows[lo..hi] {
-            let mark = if r.0 == pin.name { '\u{25B6}' } else { ' ' };
+            let mark = if r.0 == pin.name { '>' } else { ' ' };
             lines.push(format!("{} {}: {}", mark, r.0, if r.1.is_empty() { "-" } else { &r.1 }));
         }
         if hi < n {

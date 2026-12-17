@@ -25,22 +25,6 @@ const REGULAR: &[&str] = &[
     "C:\\Windows\\Fonts\\tahoma.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
-const BOLD: &[&str] = &[
-    "C:\\Windows\\Fonts\\segoeuib.ttf",
-    "C:\\Windows\\Fonts\\arialbd.ttf",
-    "C:\\Windows\\Fonts\\tahomabd.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-];
-const MONO: &[&str] = &[
-    "C:\\Windows\\Fonts\\consola.ttf",
-    "C:\\Windows\\Fonts\\cour.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-];
-const MONO_BOLD: &[&str] = &[
-    "C:\\Windows\\Fonts\\consolab.ttf",
-    "C:\\Windows\\Fonts\\courbd.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-];
 
 fn load(paths: &[&str]) -> Option<Font> {
     for p in paths {
@@ -56,26 +40,26 @@ fn load(paths: &[&str]) -> Option<Font> {
     None
 }
 
-/// Fonts are loaded lazily, one file per style, the first time the style is
-/// drawn (each parsed font costs several MB of RAM). Italic is not used by
-/// the UI and maps to Regular.
+/// One single font (Segoe UI regular) serves every style. "Bold" is made by
+/// drawing the glyph a second time one pixel to the right, so no second font
+/// file ever has to be parsed (each one costs several MB of RAM).
 pub struct Fonts {
     regular: OnceCell<Option<Font>>,
-    bold: OnceCell<Option<Font>>,
-    mono: OnceCell<Option<Font>>,
-    mono_bold: OnceCell<Option<Font>>,
-    cache: HashMap<(Style, char, u32), (Metrics, Vec<u8>)>,
+    cache: HashMap<(char, u32), (Metrics, Vec<u8>)>,
+}
+
+fn is_bold(st: Style) -> bool {
+    matches!(st, Style::Bold | Style::MonoBold)
+}
+
+/// Pixel offset of the second pass that fakes bold.
+fn bold_off(px: u32) -> f32 {
+    if px >= 28 { 2.0 } else { 1.0 }
 }
 
 impl Fonts {
     pub fn new() -> Self {
-        Fonts {
-            regular: OnceCell::new(),
-            bold: OnceCell::new(),
-            mono: OnceCell::new(),
-            mono_bold: OnceCell::new(),
-            cache: HashMap::new(),
-        }
+        Fonts { regular: OnceCell::new(), cache: HashMap::new() }
     }
 
     fn regular(&self) -> Option<&Font> {
@@ -86,36 +70,28 @@ impl Fonts {
         self.regular().is_some()
     }
 
-    fn font(&self, st: Style) -> Option<&Font> {
-        match st {
-            Style::Regular | Style::Italic => self.regular(),
-            Style::Bold => self.bold.get_or_init(|| load(BOLD)).as_ref().or_else(|| self.regular()),
-            Style::Mono => self.mono.get_or_init(|| load(MONO)).as_ref().or_else(|| self.regular()),
-            Style::MonoBold => self
-                .mono_bold
-                .get_or_init(|| load(MONO_BOLD))
-                .as_ref()
-                .or_else(|| self.font(Style::Mono)),
-        }
+    fn font(&self, _st: Style) -> Option<&Font> {
+        self.regular()
     }
 
-    fn glyph(&mut self, st: Style, c: char, px: u32) -> Option<&(Metrics, Vec<u8>)> {
-        if !self.cache.contains_key(&(st, c, px)) {
-            let g = self.font(st)?.rasterize(c, px as f32);
+    fn glyph(&mut self, c: char, px: u32) -> Option<&(Metrics, Vec<u8>)> {
+        if !self.cache.contains_key(&(c, px)) {
+            let g = self.regular()?.rasterize(c, px as f32);
             if self.cache.len() > 8192 {
                 self.cache.clear();
             }
-            self.cache.insert((st, c, px), g);
+            self.cache.insert((c, px), g);
         }
-        self.cache.get(&(st, c, px))
+        self.cache.get(&(c, px))
     }
 
     pub fn width(&mut self, s: &str, px: f32, st: Style) -> f32 {
         let px = px.round().max(1.0) as u32;
         let mut w = 0.0;
+        let extra = if is_bold(st) { bold_off(px) } else { 0.0 };
         for c in s.chars() {
-            if let Some((m, _)) = self.glyph(st, c, px) {
-                w += m.advance_width;
+            if let Some((m, _)) = self.glyph(c, px) {
+                w += m.advance_width + extra;
             }
         }
         w
@@ -199,38 +175,38 @@ impl Fonts {
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
         let (cr, cg, cb) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         let mut pen = x;
+        let bold = is_bold(st);
+        let off = if bold { bold_off(pxi) } else { 0.0 };
         let data = pm.data_mut();
         for c in s.chars() {
-            let Some((m, bitmap)) = self.glyph(st, c, pxi) else { continue };
+            let Some((m, bitmap)) = self.glyph(c, pxi) else { continue };
             let m = *m;
-            let gx0 = pen + m.xmin as f32;
             let gy0 = baseline - m.ymin as f32 - m.height as f32;
-            for row in 0..m.height {
-                for col in 0..m.width {
-                    let a = bitmap[row * m.width + col] as u32;
-                    if a == 0 {
-                        continue;
+            for pass in 0..(if bold { 2 } else { 1 }) {
+                let gx0 = pen + m.xmin as f32 + pass as f32 * off;
+                for row in 0..m.height {
+                    for col in 0..m.width {
+                        let a = bitmap[row * m.width + col] as u32;
+                        if a == 0 {
+                            continue;
+                        }
+                        let lx = gx0 + col as f32;
+                        let ly = gy0 + row as f32;
+                        let (sx, sy) = if rotated { (cx + ly, cy - lx) } else { (lx, ly) };
+                        let (sx, sy) = (sx.round() as i32, sy.round() as i32);
+                        if sx < 0 || sy < 0 || sx >= pw || sy >= ph {
+                            continue;
+                        }
+                        let i = ((sy * pw + sx) * 4) as usize;
+                        let (dr, dg, db) = (data[i] as u32, data[i + 1] as u32, data[i + 2] as u32);
+                        data[i] = ((cr * a + dr * (255 - a)) / 255) as u8;
+                        data[i + 1] = ((cg * a + dg * (255 - a)) / 255) as u8;
+                        data[i + 2] = ((cb * a + db * (255 - a)) / 255) as u8;
+                        data[i + 3] = 255;
                     }
-                    let lx = gx0 + col as f32;
-                    let ly = gy0 + row as f32;
-                    let (sx, sy) = if rotated {
-                        (cx + ly, cy - lx)
-                    } else {
-                        (lx, ly)
-                    };
-                    let (sx, sy) = (sx.round() as i32, sy.round() as i32);
-                    if sx < 0 || sy < 0 || sx >= pw || sy >= ph {
-                        continue;
-                    }
-                    let i = ((sy * pw + sx) * 4) as usize;
-                    let (dr, dg, db) = (data[i] as u32, data[i + 1] as u32, data[i + 2] as u32);
-                    data[i] = ((cr * a + dr * (255 - a)) / 255) as u8;
-                    data[i + 1] = ((cg * a + dg * (255 - a)) / 255) as u8;
-                    data[i + 2] = ((cb * a + db * (255 - a)) / 255) as u8;
-                    data[i + 3] = 255;
                 }
             }
-            pen += m.advance_width;
+            pen += m.advance_width + off;
         }
     }
 }

@@ -9,6 +9,7 @@
 mod app;
 mod canvas;
 mod gfx;
+mod clip;
 mod text;
 
 use app::{App, NamedK};
