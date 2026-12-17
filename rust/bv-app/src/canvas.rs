@@ -125,6 +125,29 @@ fn pad_radius_px(pitch: f64, ppu: f64, floor: f64, frac: f64) -> f64 {
     floor.max(pitch * ppu * frac)
 }
 
+/// Component frame in screen space: origin, unit edge vectors and lengths.
+struct Frame {
+    o: (f64, f64),
+    u: (f64, f64),
+    v: (f64, f64),
+    lu: f64,
+    lv: f64,
+}
+
+impl Frame {
+    fn clamp(t: f64, r: f64, len: f64) -> f64 {
+        if len <= 2.0 * r { len / 2.0 } else { t.clamp(r, len - r) }
+    }
+
+    /// Move (sx, sy) inside the frame so a circle of radius `r` fits.
+    fn place(&self, sx: f64, sy: f64, r: f64) -> (f64, f64) {
+        let (dx, dy) = (sx - self.o.0, sy - self.o.1);
+        let a = Self::clamp(dx * self.u.0 + dy * self.u.1, r, self.lu);
+        let b = Self::clamp(dx * self.v.0 + dy * self.v.1, r, self.lv);
+        (self.o.0 + self.u.0 * a + self.v.0 * b, self.o.1 + self.u.1 * a + self.v.1 * b)
+    }
+}
+
 impl BoardView {
     pub fn new(board: Board) -> Self {
         let mut v = BoardView {
@@ -423,7 +446,7 @@ impl BoardView {
         for ci in self.overlay_comps() {
             if let Some(pi) = self.find_pin_at(ci, cx, cy) {
                 let p = &self.board.pins[pi];
-                let (sx, sy) = self.project(p.x, p.y);
+                let (sx, sy) = self.pin_screen(&self.frame_of(ci), p.x, p.y, self.ring_r(ci));
                 let d = ((sx - cx).powi(2) + (sy - cy).powi(2)).sqrt();
                 if d < best_d {
                     best_d = d;
@@ -444,6 +467,34 @@ impl BoardView {
             self.project(p[2][0], p[2][1]),
             self.project(p[3][0], p[3][1]),
         ])
+    }
+
+    /// Screen-space frame of a component, used to pull pad rings inside it.
+    fn frame_of(&self, ci: usize) -> Option<Frame> {
+        let q = self.poly_screen(ci)?;
+        let e1 = (q[1].0 - q[0].0, q[1].1 - q[0].1);
+        let e2 = (q[3].0 - q[0].0, q[3].1 - q[0].1);
+        let (lu, lv) = ((e1.0 * e1.0 + e1.1 * e1.1).sqrt(), (e2.0 * e2.0 + e2.1 * e2.1).sqrt());
+        if lu < 1e-6 || lv < 1e-6 {
+            return None;
+        }
+        Some(Frame { o: q[0], u: (e1.0 / lu, e1.1 / lu), v: (e2.0 / lv, e2.1 / lv), lu, lv })
+    }
+
+    /// Ring radius in px for the pads of component `ci`.
+    fn ring_r(&self, ci: usize) -> f64 {
+        let c = &self.board.components[ci];
+        pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL)
+    }
+
+    /// Where a pin is drawn and hit-tested: its real position, moved inwards
+    /// just enough for the whole ring to lie inside the component frame.
+    fn pin_screen(&self, frame: &Option<Frame>, x: f64, y: f64, r: f64) -> (f64, f64) {
+        let (sx, sy) = self.project(x, y);
+        match frame {
+            Some(f) => f.place(sx, sy, r),
+            None => (sx, sy),
+        }
     }
 
     fn bbox_pts(p: &[(f64, f64); 4]) -> (f64, f64, f64, f64) {
@@ -474,11 +525,13 @@ impl BoardView {
     pub fn find_pin_at(&self, ci: usize, cx: f64, cy: f64) -> Option<usize> {
         let c = &self.board.components[ci];
         let reach = self.pin_reach_px(ci);
+        let frame = self.frame_of(ci);
+        let ring = self.ring_r(ci);
         let mut best: Option<usize> = None;
         let mut best_d = reach;
         for pi in c.pin_start..c.pin_start + c.pin_count {
             let p = &self.board.pins[pi as usize];
-            let (sx, sy) = self.project(p.x, p.y);
+            let (sx, sy) = self.pin_screen(&frame, p.x, p.y, ring);
             if (sx - cx).abs() > reach || (sy - cy).abs() > reach {
                 continue;
             }
@@ -822,7 +875,8 @@ impl BoardView {
             if c.layer != self.layer {
                 continue;
             }
-            let (sx, sy) = self.project(p.x, p.y);
+            let ring = pad_radius_px(c.pad_pitch, ppu, self.pad_floor(), PAD_PITCH_FRAC_ALL);
+            let (sx, sy) = self.pin_screen(&self.frame_of(p.comp as usize), p.x, p.y, ring);
             let pad = pad_radius_px(c.pad_pitch, ppu, 0.0, PAD_PITCH_FRAC_ALL);
             let r = (3.0f64).max(0.85 * pad);
             if sx < -r || sx > w + r || sy < -r || sy > h + r {
@@ -847,9 +901,10 @@ impl BoardView {
         let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
         let ring_on = pin_r >= PAD_RING_MIN_R;
         let name_px = Self::pad_name_px(c.max_pin_name_len, pin_r);
+        let frame = self.frame_of(ci);
         for pi in c.pin_start..c.pin_start + c.pin_count {
             let p = &self.board.pins[pi as usize];
-            let (sx, sy) = self.project(p.x, p.y);
+            let (sx, sy) = self.pin_screen(&frame, p.x, p.y, pin_r);
             if sx < -2.0 || sx > w + 2.0 || sy < -2.0 || sy > h + 2.0 {
                 continue;
             }

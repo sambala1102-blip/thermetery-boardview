@@ -225,6 +225,7 @@ struct BoardTab {
     info_tab: u8,
     comp_ref: String,
     comp_desc: String,
+    comp_shape: String,
     sel_rows: Option<(u8, usize, usize)>, // text selection in a panel: panel, first row, last row
     head_sel: Option<u8>,                 // selected title text: 0 refdes, 1 net name, 2 description
     comp_sort: (u8, bool), // column, ascending
@@ -391,6 +392,7 @@ impl BoardTab {
             info_tab: 0,
             comp_ref: String::new(),
             comp_desc: String::new(),
+            comp_shape: String::new(),
             sel_rows: None,
             head_sel: None,
             comp_sort: (0, true),
@@ -453,6 +455,7 @@ impl BoardTab {
     fn rebuild_comp(&mut self) {
         self.comp_ref.clear();
         self.comp_desc.clear();
+        self.comp_shape.clear();
         self.comp_rows.clear();
         if matches!(self.sel_rows, Some((0, _, _))) {
             self.sel_rows = None;
@@ -463,6 +466,7 @@ impl BoardTab {
         let c = &b.components[ci];
         self.comp_ref = c.refdes.clone();
         self.comp_desc = c.device.clone();
+        self.comp_shape = c.shape.clone();
         let pins = b.comp_pins(c);
         let mut rows: Vec<CompRow> = Vec::new();
         for (k, p) in pins.iter().enumerate() {
@@ -555,7 +559,10 @@ impl BoardTab {
     fn panel_copy_text(&self) -> Option<String> {
         match self.head_sel {
             Some(0) if !self.comp_ref.is_empty() => return Some(self.comp_ref.clone()),
-            Some(2) if !self.comp_desc.is_empty() => return Some(self.comp_desc.clone()),
+            Some(2) if !self.comp_desc.is_empty() || !self.comp_shape.is_empty() => {
+                let v: Vec<&str> = [self.comp_shape.as_str(), self.comp_desc.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
+                return Some(v.join("\n"));
+            }
             Some(1) if !self.net_title.is_empty() => return Some(self.net_title.clone()),
             _ => {}
         }
@@ -1162,9 +1169,9 @@ impl App {
     fn draw_comp_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
-        let (rf, desc, n, head_sel) = {
+        let (rf, desc, shape, n, head_sel) = {
             let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return };
-            (b.comp_ref.clone(), b.comp_desc.clone(), b.comp_rows.len(), b.head_sel)
+            (b.comp_ref.clone(), b.comp_desc.clone(), b.comp_shape.clone(), b.comp_rows.len(), b.head_sel)
         };
         let mut cy = y + 8.0 * s;
         if rf.is_empty() {
@@ -1185,7 +1192,9 @@ impl App {
         self.hits.push(Hit { x: bx, y: cy, w: bw, h: bh, act: Act::HeadSel(0) });
         cy += bh + 10.0 * s;
         // description (wrapped, up to 3 lines)
-        let lines = wrap_text(&mut self.fonts, &desc, px, w - 16.0 * s, 3);
+        // two lines like before: shape, then device
+        let mut lines = wrap_text(&mut self.fonts, &shape, px, w - 16.0 * s, 2);
+        lines.extend(wrap_text(&mut self.fonts, &desc, px, w - 16.0 * s, 3));
         let lh = 16.0 * s;
         let dy0 = cy;
         for l in &lines {
