@@ -43,6 +43,7 @@ jobs:
       - name: Build app
         run: |
           $env:BV_BUILD = "${{ github.sha }}".Substring(0, 7)
+          $env:BV_FZ_KEY = "${{ secrets.BV_FZ_KEY }}"
           cargo build --release -p bv-app
 
       - name: Đóng gói ZIP portable

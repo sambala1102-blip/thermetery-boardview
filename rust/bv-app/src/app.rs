@@ -1766,6 +1766,7 @@ impl App {
             (_, "p") => self.on_board(toggle_pads),
             (_, "i") => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             (_, "m") => self.on_board(|b| b.view.toggle_mirror()),
+            (_, "v") => self.on_board(|b| b.view.proto_style = !b.view.proto_style),
             (_, "r") => self.on_board(|b| b.view.rotate(-1)),
             _ => {}
         }

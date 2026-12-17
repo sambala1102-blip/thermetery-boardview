@@ -527,6 +527,29 @@ pub fn load_key() -> Option<Vec<u32>> {
             }
         }
     }
+    // Key injected at build time (CI secret BV_FZ_KEY); never stored in git.
+    if let Some(k) = option_env!("BV_FZ_KEY") {
+        if !k.trim().is_empty() {
+            if let Some(w) = parse_key_text(k) {
+                return Some(w);
+            }
+        }
+    }
+    // fz_key.txt placed directly next to the program (no folder needed).
+    let mut plain: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        plain.push(exe_dir.join("fz_key.txt"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        plain.push(cwd.join("fz_key.txt"));
+    }
+    for p in plain {
+        if let Ok(bytes) = std::fs::read(&p) {
+            if let Some(w) = parse_key_text(&String::from_utf8_lossy(&bytes)) {
+                return Some(w);
+            }
+        }
+    }
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Some(m) = std::env::var_os("BOARDVIEWER_DATA_DIR") {
         if !m.is_empty() {

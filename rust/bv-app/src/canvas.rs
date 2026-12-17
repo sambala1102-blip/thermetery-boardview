@@ -88,6 +88,9 @@ pub struct BoardView {
     pub measure_hover: Option<(f64, f64)>,
     pub hover_enabled: bool,
     pub show_all_pins: bool,
+    /// First-prototype look: frame = pin bbox + pad radius, rings from 1.5 px.
+    pub proto_style: bool,
+    proto_r: Vec<f64>,
     pub w: f64,
     pub h: f64,
     proj: Proj,
@@ -146,6 +149,8 @@ impl BoardView {
             measure_hover: None,
             hover_enabled: true,
             show_all_pins: false,
+            proto_style: true,
+            proto_r: Vec::new(),
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -385,7 +390,11 @@ impl BoardView {
             if c.layer != self.layer || c.pin_count == 0 {
                 continue;
             }
-            if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
+            if self.proto_style && self.proto_r.len() == self.board.components.len() {
+                if self.proto_r[i] * ppu < 1.5 {
+                    continue;
+                }
+            } else if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
                 continue;
             }
             let p0 = self.project(c.bbox[0], c.bbox[1]);
@@ -442,7 +451,44 @@ impl BoardView {
 
     // ------------------------------------------------------------ polygons
 
+    /// Pad radius in board units (first prototype's rule: 0.4 x the
+    /// smallest pin distance, clamped 3..40 mils, 12 for 1-pin parts).
+    fn compute_proto_r(board: &bv_core::Board) -> Vec<f64> {
+        board
+            .components
+            .iter()
+            .map(|c| {
+                let pins = board.comp_pins(c);
+                if pins.len() < 2 {
+                    return 12.0;
+                }
+                let n = pins.len().min(100);
+                let mut best = f64::MAX;
+                for i in 0..n {
+                    for j in (i + 1)..n {
+                        let d = ((pins[i].x - pins[j].x).powi(2) + (pins[i].y - pins[j].y).powi(2)).sqrt();
+                        if d > 0.0 && d < best {
+                            best = d;
+                        }
+                    }
+                }
+                if best == f64::MAX { 12.0 } else { (best * 0.4).clamp(3.0, 40.0) }
+            })
+            .collect()
+    }
+
     fn poly_screen(&self, ci: usize) -> Option<[(f64, f64); 4]> {
+        if self.proto_style && self.proto_r.len() == self.board.components.len() {
+            let c = &self.board.components[ci];
+            let r = self.proto_r[ci];
+            let b = [c.bbox[0] - r, c.bbox[1] - r, c.bbox[2] + r, c.bbox[3] + r];
+            return Some([
+                self.project(b[0], b[1]),
+                self.project(b[2], b[1]),
+                self.project(b[2], b[3]),
+                self.project(b[0], b[3]),
+            ]);
+        }
         let p = self.board.components[ci].poly?;
         Some([
             self.project(p[0][0], p[0][1]),
@@ -753,6 +799,9 @@ impl BoardView {
 
     /// Draw the whole canvas into `pm` (canvas-local coordinates).
     pub fn draw(&mut self, pm: &mut Pixmap, fonts: &mut Fonts) {
+        if self.proto_r.len() != self.board.components.len() {
+            self.proto_r = Self::compute_proto_r(&self.board);
+        }
         let (w, h) = (pm.width() as f64, pm.height() as f64);
         pm.fill(tiny_skia::Color::BLACK);
         let layer = self.layer;
@@ -923,8 +972,13 @@ impl BoardView {
 
     fn draw_pins(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, w: f64, h: f64) {
         let c = &self.board.components[ci];
-        let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
-        let ring_on = pin_r >= PAD_RING_MIN_R;
+        let proto = self.proto_style && self.proto_r.len() == self.board.components.len();
+        let pin_r = if proto {
+            self.proto_r[ci] * self.ppu()
+        } else {
+            pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL)
+        };
+        let ring_on = pin_r >= if proto { 1.5 } else { PAD_RING_MIN_R };
         let name_px = Self::pad_name_px(c.max_pin_name_len, pin_r);
         for pi in c.pin_start..c.pin_start + c.pin_count {
             let p = &self.board.pins[pi as usize];
