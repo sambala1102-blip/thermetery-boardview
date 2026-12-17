@@ -6,6 +6,7 @@
 //! from the Windows font folder at start-up; nothing is embedded.
 
 use fontdue::{Font, FontSettings, Metrics};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
@@ -40,16 +41,14 @@ const MONO_BOLD: &[&str] = &[
     "C:\\Windows\\Fonts\\courbd.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 ];
-const ITALIC: &[&str] = &[
-    "C:\\Windows\\Fonts\\segoeuii.ttf",
-    "C:\\Windows\\Fonts\\ariali.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-];
 
 fn load(paths: &[&str]) -> Option<Font> {
     for p in paths {
         if let Ok(bytes) = std::fs::read(p) {
-            if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
+            // fontdue keeps every glyph outline in memory; skipping the
+            // substitution tables trims a little more.
+            let settings = FontSettings { load_substitutions: false, ..FontSettings::default() };
+            if let Ok(f) = Font::from_bytes(bytes, settings) {
                 return Some(f);
             }
         }
@@ -57,36 +56,46 @@ fn load(paths: &[&str]) -> Option<Font> {
     None
 }
 
+/// Fonts are loaded lazily, one file per style, the first time the style is
+/// drawn (each parsed font costs several MB of RAM). Italic is not used by
+/// the UI and maps to Regular.
 pub struct Fonts {
-    regular: Option<Font>,
-    bold: Option<Font>,
-    mono: Option<Font>,
-    mono_bold: Option<Font>,
-    italic: Option<Font>,
+    regular: OnceCell<Option<Font>>,
+    bold: OnceCell<Option<Font>>,
+    mono: OnceCell<Option<Font>>,
+    mono_bold: OnceCell<Option<Font>>,
     cache: HashMap<(Style, char, u32), (Metrics, Vec<u8>)>,
 }
 
 impl Fonts {
     pub fn new() -> Self {
-        let regular = load(REGULAR);
-        let bold = load(BOLD).or_else(|| load(REGULAR));
-        let mono = load(MONO).or_else(|| load(REGULAR));
-        let mono_bold = load(MONO_BOLD).or_else(|| load(MONO)).or_else(|| load(REGULAR));
-        let italic = load(ITALIC).or_else(|| load(REGULAR));
-        Fonts { regular, bold, mono, mono_bold, italic, cache: HashMap::new() }
+        Fonts {
+            regular: OnceCell::new(),
+            bold: OnceCell::new(),
+            mono: OnceCell::new(),
+            mono_bold: OnceCell::new(),
+            cache: HashMap::new(),
+        }
+    }
+
+    fn regular(&self) -> Option<&Font> {
+        self.regular.get_or_init(|| load(REGULAR)).as_ref()
     }
 
     pub fn available(&self) -> bool {
-        self.regular.is_some()
+        self.regular().is_some()
     }
 
     fn font(&self, st: Style) -> Option<&Font> {
         match st {
-            Style::Regular => self.regular.as_ref(),
-            Style::Bold => self.bold.as_ref(),
-            Style::Mono => self.mono.as_ref(),
-            Style::MonoBold => self.mono_bold.as_ref(),
-            Style::Italic => self.italic.as_ref(),
+            Style::Regular | Style::Italic => self.regular(),
+            Style::Bold => self.bold.get_or_init(|| load(BOLD)).as_ref().or_else(|| self.regular()),
+            Style::Mono => self.mono.get_or_init(|| load(MONO)).as_ref().or_else(|| self.regular()),
+            Style::MonoBold => self
+                .mono_bold
+                .get_or_init(|| load(MONO_BOLD))
+                .as_ref()
+                .or_else(|| self.font(Style::Mono)),
         }
     }
 
