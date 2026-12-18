@@ -118,6 +118,37 @@ fn fit_label_oriented(len: usize, w: f64, h: f64) -> Option<(f64, bool)> {
     }
 }
 
+/// Label placement for a component frame: centre, font size and the angle the
+/// text runs along (radians, screen space). Frames drawn at an oblique angle
+/// get a label along their long edge.
+fn poly_label(poly: &[(f64, f64); 4], len: usize) -> Option<(f32, f32, f64, f32)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in poly {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let (cx, cy) = (((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32);
+    let e1 = (poly[1].0 - poly[0].0, poly[1].1 - poly[0].1);
+    let e2 = (poly[3].0 - poly[0].0, poly[3].1 - poly[0].1);
+    let (l1, l2) = ((e1.0 * e1.0 + e1.1 * e1.1).sqrt(), (e2.0 * e2.0 + e2.1 * e2.1).sqrt());
+    let oblique = |e: (f64, f64), l: f64| l > 1e-6 && e.0.abs().min(e.1.abs()) / l > 0.03;
+    if oblique(e1, l1) || oblique(e2, l2) {
+        let (long, ll, ls) = if l1 >= l2 { (e1, l1, l2) } else { (e2, l2, l1) };
+        let size = fit_label_font(len, ll, ls, LABEL_MIN_PX, LABEL_MAX_PX)?;
+        let mut a = long.1.atan2(long.0);
+        if a > std::f64::consts::FRAC_PI_2 {
+            a -= std::f64::consts::PI;
+        } else if a <= -std::f64::consts::FRAC_PI_2 {
+            a += std::f64::consts::PI;
+        }
+        return Some((cx, cy, size, a as f32));
+    }
+    let (size, rot) = fit_label_oriented(len, x1 - x0, y1 - y0)?;
+    Some((cx, cy, size, if rot { -std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+}
+
 fn pad_radius_px(pitch: f64, ppu: f64, floor: f64, frac: f64) -> f64 {
     if pitch <= 0.0 || ppu <= 0.0 {
         return floor;
@@ -745,7 +776,7 @@ impl BoardView {
         // Pass 1: bulk outlines, dots, auto-labels.
         let mut bulk = PathBuilder::new();
         let mut dots = PathBuilder::new();
-        let mut labels: Vec<(usize, f32, f32, f64, bool)> = Vec::new();
+        let mut labels: Vec<(usize, f32, f32, f64, f32)> = Vec::new();
         let sel = self.sel_comp;
         for (i, c) in self.board.components.iter().enumerate() {
             if c.layer != layer || Some(i) == sel {
@@ -771,10 +802,8 @@ impl BoardView {
                     let (pw, ph) = (x1 - x0, y1 - y0);
                     if pw >= 3.0 || ph >= 3.0 {
                         if pw.max(ph) >= LABEL_MIN_PX / LABEL_H_FRAC {
-                            if let Some((size, rot)) =
-                                fit_label_oriented(c.refdes.chars().count(), pw, ph)
-                            {
-                                labels.push((i, ((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32, size, rot));
+                            if let Some((lx, ly, size, ang)) = poly_label(&poly, c.refdes.chars().count()) {
+                                labels.push((i, lx, ly, size, ang));
                             }
                         }
                     } else {
@@ -790,9 +819,9 @@ impl BoardView {
         if let Some(p) = dots.finish() {
             gfx::fill_path(pm, &p, OUTLINE, true);
         }
-        for (i, cx, cy, size, rot) in &labels {
+        for (i, cx, cy, size, ang) in &labels {
             let name = self.board.components[*i].refdes.clone();
-            fonts.draw_centered(pm, &name, *cx, *cy, *size as f32, LABEL, Style::Bold, *rot);
+            fonts.draw_centered_angle(pm, &name, *cx, *cy, *size as f32, LABEL, Style::Bold, *ang);
         }
 
         // Pads overlay: pads of every resolvable component on this layer.
@@ -832,11 +861,8 @@ impl BoardView {
                 }
                 let (pw, ph) = (x1 - x0, y1 - y0);
                 if pw >= 3.0 || ph >= 3.0 {
-                    if let Some((size, rot)) = fit_label_oriented(c.refdes.chars().count(), pw, ph) {
-                        fonts.draw_centered(
-                            pm, &c.refdes, ((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32,
-                            size as f32, LABEL, Style::Bold, rot,
-                        );
+                    if let Some((lx, ly, size, ang)) = poly_label(&poly, c.refdes.chars().count()) {
+                        fonts.draw_centered_angle(pm, &c.refdes, lx, ly, size as f32, LABEL, Style::Bold, ang);
                     }
                 }
             }

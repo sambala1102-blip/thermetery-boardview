@@ -88,6 +88,7 @@ enum Sec {
     Components,
     Signals,
     Shapes,
+    Devices,
     Other,
 }
 
@@ -102,6 +103,9 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
     let mut sig_idx: HashMap<String, usize> = HashMap::new();
     let mut shapes: HashMap<String, Shape> = HashMap::new();
     let mut mirrored: Vec<String> = Vec::new();
+    // $DEVICES: `DEVICE name` followed by `PART description`.
+    let mut device_desc: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut cur_device = String::new();
 
     let mut section = Sec::None;
     let mut cur_comp: Option<Comp> = None;
@@ -153,6 +157,7 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
                 "COMPONENTS" => Sec::Components,
                 "SIGNALS" => Sec::Signals,
                 "SHAPES" => Sec::Shapes,
+                "DEVICES" => Sec::Devices,
                 _ => Sec::Other,
             };
             continue;
@@ -215,6 +220,17 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
                     }
                 }
             }
+            Sec::Devices => {
+                let t = tokens(line);
+                if t.len() >= 2 && t[0] == "DEVICE" {
+                    cur_device = t[1].to_string();
+                } else if !t.is_empty() && t[0] == "PART" && !cur_device.is_empty() {
+                    let desc = line.trim_start().strip_prefix("PART").unwrap_or("").trim();
+                    if !desc.is_empty() {
+                        device_desc.insert(cur_device.clone(), desc.to_string());
+                    }
+                }
+            }
             Sec::Shapes => {
                 let t = tokens(line);
                 if t.is_empty() {
@@ -274,7 +290,7 @@ pub fn parse_bytes(data: &[u8], _name: &str) -> Result<Board, String> {
         board.components.push(Component {
             shape: c.shape.clone(),
             refdes: c.refdes.clone(),
-            device: c.device.clone(),
+            device: device_desc.get(&c.device).cloned().unwrap_or_else(|| c.device.clone()),
             x: c.x,
             y: c.y,
             layer: if c.layer == "BOTTOM" { Layer::Bottom } else { Layer::Top },

@@ -52,6 +52,7 @@ const POPUP_H: f32 = 180.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Tab(usize),
+    TabList,
     Close(usize),
     CompEntry,
     NetEntry,
@@ -183,7 +184,7 @@ impl Entry {
 }
 
 struct Popup {
-    which: u8, // 0 component, 1 net
+    which: u8, // 0 component, 1 net, 2 list of tabs
     items: Vec<String>,
     sel: Option<usize>,
     x: f32,
@@ -276,6 +277,10 @@ pub struct App {
     last_entry_click: Option<(u8, Instant)>,
     canvas_pm: Option<Pixmap>, // one board image shared by every tab
     row_drag: Option<u8>,
+    tab_rects: Vec<(f32, f32)>,     // x, width of every tab as last drawn
+    tab_scroll: f32,                // how far the scrolling tabs are shifted left
+    tab_seen: (usize, usize),       // (current tab, tab count) the strip was last fitted to
+    tab_drag: Option<(usize, f32, f32, bool)>, // tab index, grab offset in the tab, press x, moved
 }
 
 fn recent_file() -> PathBuf {
@@ -466,7 +471,9 @@ impl BoardTab {
         let c = &b.components[ci];
         self.comp_ref = c.refdes.clone();
         self.comp_desc = c.device.clone();
-        self.comp_shape = c.shape.clone();
+        // .cad: the description is the part line, the shape adds nothing
+        let is_cad = self.path.extension().map_or(false, |e| e.eq_ignore_ascii_case("cad"));
+        self.comp_shape = if is_cad && !c.device.is_empty() { String::new() } else { c.shape.clone() };
         let pins = b.comp_pins(c);
         let mut rows: Vec<CompRow> = Vec::new();
         for (k, p) in pins.iter().enumerate() {
@@ -619,6 +626,10 @@ impl App {
             last_entry_click: None,
             canvas_pm: None,
             row_drag: None,
+            tab_rects: Vec::new(),
+            tab_scroll: 0.0,
+            tab_seen: (usize::MAX, 0),
+            tab_drag: None,
         };
         app.refresh_home();
         if let Some(p) = initial {
@@ -760,56 +771,202 @@ impl App {
         self.mouse.0 >= x && self.mouse.0 < x + w && self.mouse.1 >= y && self.mouse.1 < y + h
     }
 
+    /// One tab, drawn at `x`. Its hit areas are clipped to [clip.0, clip.1].
+    #[allow(clippy::too_many_arguments)]
+    fn tab_item(&mut self, pm: &mut Pixmap, i: usize, x: f32, tab_w: f32, h: f32, clip: (f32, f32)) {
+        let s = self.s as f32;
+        let px = 12.0 * s;
+        let (ty, th) = (3.0 * s, h - 3.0 * s);
+        let (label, closable) = match &self.tabs[i] {
+            Tab::Home(_) => ("Recent Files".to_string(), false),
+            Tab::Board(b) => (b.name.clone(), true),
+        };
+        let pad = 10.0 * s;
+        let close_w = if closable { 22.0 * s } else { 0.0 };
+        let sel = i == self.cur;
+        let dragging = matches!(self.tab_drag, Some((d, _, _, true)) if d == i);
+        let hov = self.hovered(x, ty, tab_w, th) && x + tab_w > clip.0 && x < clip.1;
+        let bg = if sel { TAB_SEL_BG } else if hov || dragging { TAB_HOVER_BG } else { TAB_BG };
+        gfx::fill_rect(pm, x, ty, tab_w, th, bg);
+        gfx::stroke_rect(pm, x + 0.5, ty + 0.5, tab_w - 1.0, th - 1.0, BORDER);
+        if sel {
+            gfx::fill_rect(pm, x, ty, tab_w, 2.0 * s, ACCENT);
+            gfx::fill_rect(pm, x + 1.0, h - 1.0, tab_w - 2.0, 1.0, TAB_SEL_BG);
+        }
+        let avail = tab_w - 2.0 * pad - close_w;
+        let text = self.fonts.ellipsize(&label, px, Style::Regular, avail);
+        let col = if sel { TEXT } else { TEXT_DIM };
+        text_mid(&mut self.fonts, pm, &text, x + pad, ty + th / 2.0 + s, px, col, Style::Regular);
+        // hit areas clipped to the visible strip
+        let clipped = |hx: f32, hw: f32| -> Option<(f32, f32)> {
+            let (a, b) = (hx.max(clip.0), (hx + hw).min(clip.1));
+            if b > a { Some((a, b - a)) } else { None }
+        };
+        if let Some((hx, hw)) = clipped(x, tab_w - close_w) {
+            self.hits.push(Hit { x: hx, y: ty, w: hw, h: th, act: Act::Tab(i) });
+        }
+        if closable {
+            let cx = x + tab_w - close_w;
+            let chov = self.hovered(cx, ty + 4.0 * s, close_w - 4.0 * s, th - 8.0 * s) && cx + close_w <= clip.1 && cx >= clip.0;
+            if chov {
+                gfx::fill_rect(pm, cx, ty + 5.0 * s, close_w - 5.0 * s, th - 10.0 * s, CLOSE_HOVER_BG);
+            }
+            let mid_x = cx + (close_w - 5.0 * s) / 2.0;
+            let mid_y = ty + th / 2.0 + s;
+            let d = 3.5 * s;
+            let col = if chov { CLOSE_HOVER_FG } else { CLOSE_FG };
+            gfx::line(pm, mid_x - d, mid_y - d, mid_x + d, mid_y + d, 1.2 * s, col, false);
+            gfx::line(pm, mid_x - d, mid_y + d, mid_x + d, mid_y - d, 1.2 * s, col, false);
+            if let Some((hx, hw)) = clipped(cx, close_w) {
+                self.hits.push(Hit { x: hx, y: ty, w: hw, h: th, act: Act::Close(i) });
+            }
+        }
+    }
+
+    fn tab_width(&mut self, i: usize) -> f32 {
+        let s = self.s as f32;
+        let px = 12.0 * s;
+        let (label, closable) = match &self.tabs[i] {
+            Tab::Home(_) => ("Recent Files".to_string(), false),
+            Tab::Board(b) => (b.name.clone(), true),
+        };
+        let close_w = if closable { 22.0 * s } else { 0.0 };
+        let tw = self.fonts.width(&label, px, Style::Regular);
+        (tw + 20.0 * s + close_w).clamp(90.0 * s, 220.0 * s)
+    }
+
+    /// Tab strip: "Recent Files" stays pinned at the left, the other tabs
+    /// scroll (mouse wheel, or automatically to keep the current one in view)
+    /// and a button at the right lists every tab.
     fn draw_tabbar(&mut self, pm: &mut Pixmap) {
         let s = self.s as f32;
         let (w, h) = (self.w, self.u(TAB_H));
         gfx::fill_rect(pm, 0.0, 0.0, w, h, BAR_BG);
         gfx::hline(pm, 0.0, h - 1.0, w, BORDER);
-        let px = 12.0 * s;
         let n = self.tabs.len();
-        let mut x = 2.0 * s;
-        let (ty, th) = (3.0 * s, h - 3.0 * s);
-        for i in 0..n {
-            let (label, closable) = match &self.tabs[i] {
-                Tab::Home(_) => ("Recent Files".to_string(), false),
-                Tab::Board(b) => (b.name.clone(), true),
-            };
-            let pad = 10.0 * s;
-            let close_w = if closable { 22.0 * s } else { 0.0 };
-            let max_w = 220.0 * s;
-            let min_w = 90.0 * s;
-            let tw = self.fonts.width(&label, px, Style::Regular);
-            let tab_w = (tw + 2.0 * pad + close_w).clamp(min_w, max_w);
-            let sel = i == self.cur;
-            let hov = self.hovered(x, ty, tab_w, th);
-            let bg = if sel { TAB_SEL_BG } else if hov { TAB_HOVER_BG } else { TAB_BG };
-            gfx::fill_rect(pm, x, ty, tab_w, th, bg);
-            gfx::stroke_rect(pm, x + 0.5, ty + 0.5, tab_w - 1.0, th - 1.0, BORDER);
-            if sel {
-                gfx::fill_rect(pm, x, ty, tab_w, 2.0 * s, ACCENT);
-                gfx::fill_rect(pm, x + 1.0, h - 1.0, tab_w - 2.0, 1.0, TAB_SEL_BG);
-            }
-            let avail = tab_w - 2.0 * pad - close_w;
-            let text = self.fonts.ellipsize(&label, px, Style::Regular, avail);
-            let col = if sel { TEXT } else { TEXT_DIM };
-            text_mid(&mut self.fonts, pm, &text, x + pad, ty + th / 2.0 + s, px, col, Style::Regular);
-            self.hits.push(Hit { x, y: ty, w: tab_w - close_w, h: th, act: Act::Tab(i) });
-            if closable {
-                let cx = x + tab_w - close_w;
-                let chov = self.hovered(cx, ty + 4.0 * s, close_w - 4.0 * s, th - 8.0 * s);
-                if chov {
-                    gfx::fill_rect(pm, cx, ty + 5.0 * s, close_w - 5.0 * s, th - 10.0 * s, CLOSE_HOVER_BG);
-                }
-                let mid_x = cx + (close_w - 5.0 * s) / 2.0;
-                let mid_y = ty + th / 2.0 + s;
-                let d = 3.5 * s;
-                let col = if chov { CLOSE_HOVER_FG } else { CLOSE_FG };
-                gfx::line(pm, mid_x - d, mid_y - d, mid_x + d, mid_y + d, 1.2 * s, col, false);
-                gfx::line(pm, mid_x - d, mid_y + d, mid_x + d, mid_y - d, 1.2 * s, col, false);
-                self.hits.push(Hit { x: cx, y: ty, w: close_w, h: th, act: Act::Close(i) });
-            }
-            x += tab_w + 1.0;
+        if n == 0 {
+            return;
         }
+        let btn_w = 26.0 * s;
+        let area_end = w - btn_w - 4.0 * s;
+        let w0 = self.tab_width(0);
+        let start = 2.0 * s + w0 + 1.0;
+        let view_w = (area_end - start).max(10.0);
+        let mut ws: Vec<f32> = Vec::with_capacity(n);
+        let mut rel: Vec<f32> = Vec::with_capacity(n);
+        let mut acc = 0.0f32;
+        for i in 0..n {
+            let tw = self.tab_width(i);
+            ws.push(tw);
+            if i == 0 {
+                rel.push(0.0);
+            } else {
+                rel.push(acc);
+                acc += tw + 1.0;
+            }
+        }
+        let total = acc;
+        let max_scroll = (total - view_w).max(0.0);
+        if self.tab_seen != (self.cur, n) {
+            self.tab_seen = (self.cur, n);
+            if self.cur >= 1 && self.cur < n {
+                let (l, r) = (rel[self.cur], rel[self.cur] + ws[self.cur]);
+                if l < self.tab_scroll {
+                    self.tab_scroll = l;
+                } else if r > self.tab_scroll + view_w {
+                    self.tab_scroll = r - view_w;
+                }
+            }
+        }
+        self.tab_scroll = self.tab_scroll.clamp(0.0, max_scroll);
+        let mut rects = vec![(0.0f32, 0.0f32); n];
+        // scrolling tabs first, then cover the margins and draw the pinned one
+        for i in 1..n {
+            let x = start + rel[i] - self.tab_scroll;
+            rects[i] = (x, ws[i]);
+            if x + ws[i] > start && x < area_end {
+                self.tab_item(pm, i, x, ws[i], h, (start, area_end));
+            }
+        }
+        gfx::fill_rect(pm, 0.0, 0.0, start, h - 1.0, BAR_BG);
+        gfx::fill_rect(pm, area_end, 0.0, w - area_end, h - 1.0, BAR_BG);
+        rects[0] = (2.0 * s, w0);
+        self.tab_item(pm, 0, 2.0 * s, w0, h, (0.0, start));
+        self.tab_rects = rects;
+        // list of all tabs
+        let bx = w - btn_w - 2.0 * s;
+        let (by, bh) = (3.0 * s, h - 3.0 * s);
+        let hov = self.hovered(bx, by, btn_w, bh);
+        let open = matches!(&self.popup, Some(p) if p.which == 2);
+        gfx::fill_rect(pm, bx, by, btn_w, bh, if open || hov { BTN_HOVER_BG } else { BTN_BG });
+        gfx::stroke_rect(pm, bx + 0.5, by + 0.5, btn_w - 1.0, bh - 1.0, if open || hov { BTN_HOVER_BORDER } else { BTN_BORDER });
+        let (cx, cy, d) = (bx + btn_w / 2.0, by + bh / 2.0 + s, 4.0 * s);
+        gfx::line(pm, cx - d, cy - d / 2.0, cx, cy + d / 2.0, 1.4 * s, 0x404040, false);
+        gfx::line(pm, cx, cy + d / 2.0, cx + d, cy - d / 2.0, 1.4 * s, 0x404040, false);
+        self.hits.push(Hit { x: bx, y: by, w: btn_w, h: bh, act: Act::TabList });
+    }
+
+    /// Open (or close) the drop-down listing every tab.
+    fn toggle_tab_list(&mut self) {
+        if matches!(&self.popup, Some(p) if p.which == 2) {
+            self.popup = None;
+            return;
+        }
+        let s = self.s as f32;
+        let px = 12.0 * s;
+        let items: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| match t {
+                Tab::Home(_) => "Recent Files".to_string(),
+                Tab::Board(b) => b.name.clone(),
+            })
+            .collect();
+        let mut wmax = 0.0f32;
+        for it in &items {
+            wmax = wmax.max(self.fonts.width(it, px, Style::Regular));
+        }
+        let pw = (wmax + 24.0 * s).clamp(160.0 * s, (self.w - 8.0 * s).max(160.0 * s));
+        let x = (self.w - pw - 2.0 * s).max(0.0);
+        let y = self.u(TAB_H);
+        self.open_popup(2, items, x, y, pw, "");
+        let cur = self.cur;
+        if let Some(p) = self.popup.as_mut() {
+            p.sel = Some(cur);
+            let rh = ROW_H * s;
+            p.scroll = (cur as f32 * rh - 2.0 * rh).max(0.0);
+        }
+    }
+
+    /// Dragging a tab: move it to where the pointer is (never before the pinned first tab).
+    fn drag_tab_to(&mut self, fx: f32) {
+        let Some((idx, grab, _sx, moved)) = self.tab_drag else { return };
+        if !moved || idx == 0 || self.tab_rects.len() != self.tabs.len() {
+            return;
+        }
+        let (_, w_d) = self.tab_rects[idx];
+        let centre = fx - grab + w_d / 2.0;
+        let mut target = 1;
+        for (j, &(x, w)) in self.tab_rects.iter().enumerate().skip(1) {
+            if j != idx && x + w / 2.0 < centre {
+                target += 1;
+            }
+        }
+        let target = target.min(self.tabs.len() - 1);
+        if target == idx {
+            return;
+        }
+        let t = self.tabs.remove(idx);
+        self.tabs.insert(target, t);
+        if self.cur == idx {
+            self.cur = target;
+        } else if idx < self.cur && self.cur <= target {
+            self.cur -= 1;
+        } else if target <= self.cur && self.cur < idx {
+            self.cur += 1;
+        }
+        self.tab_drag = Some((target, grab, _sx, true));
+        self.tab_rects.clear();
     }
 
     fn button(&mut self, pm: &mut Pixmap, label: &str, x: f32, y: f32, h: f32, on: bool, act: Act) -> f32 {
@@ -1437,6 +1594,15 @@ impl App {
         match p.which {
             0 => self.commit_comp(&item),
             1 => self.commit_net(&item),
+            2 => {
+                if idx < self.tabs.len() {
+                    self.cur = idx;
+                    if idx == 0 {
+                        self.refresh_home();
+                    }
+                    self.focus = None;
+                }
+            }
             _ => {}
         }
     }
@@ -1457,6 +1623,14 @@ impl App {
         if let Some((sx, pw0)) = self.sash_drag {
             let dx = (sx - x) / self.s;
             self.panel_w = pw0 + dx;
+            return;
+        }
+        if let Some((idx, grab, sx, moved)) = self.tab_drag {
+            if !moved && (self.mouse.0 - sx).abs() > 5.0 * self.s as f32 {
+                self.tab_drag = Some((idx, grab, sx, true));
+            }
+            let fx = self.mouse.0;
+            self.drag_tab_to(fx);
             return;
         }
         if let Some(panel) = self.row_drag {
@@ -1539,7 +1713,7 @@ impl App {
             let keep = matches!(act, Some(Act::PopupItem(_)) | Some(Act::PopupArea) | Some(Act::Thumb(2)) | Some(Act::Track(2)));
             if !keep {
                 self.popup = None;
-                if matches!(act, Some(Act::CompDrop) | Some(Act::NetDrop)) {
+                if matches!(act, Some(Act::CompDrop) | Some(Act::NetDrop) | Some(Act::TabList)) {
                     // toggling: the click that closed it should not reopen
                     return;
                 }
@@ -1558,7 +1732,11 @@ impl App {
             }
         }
         match act {
+            Act::TabList => self.toggle_tab_list(),
             Act::Tab(i) => {
+                if i >= 1 && i < self.tab_rects.len() {
+                    self.tab_drag = Some((i, fx - self.tab_rects[i].0, fx, false));
+                }
                 if i < self.tabs.len() {
                     self.cur = i;
                     if i == 0 {
@@ -1710,6 +1888,7 @@ impl App {
         self.thumb = None;
         self.sash_drag = None;
         self.row_drag = None;
+        self.tab_drag = None;
         let _ = (x, y);
         let mut result: Option<ClickResult> = None;
         if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
@@ -1755,6 +1934,10 @@ impl App {
             if let Some(p) = self.popup.as_mut() {
                 p.scroll -= notches as f32 * 3.0 * rh;
             }
+            return;
+        }
+        if fy < self.u(TAB_H) {
+            self.tab_scroll -= notches as f32 * 60.0 * self.s as f32;
             return;
         }
         match self.hit_at(fx, fy) {

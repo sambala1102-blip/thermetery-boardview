@@ -139,21 +139,29 @@ impl Fonts {
 
     /// Draw `s` with its left edge at `x` and baseline at `baseline`.
     pub fn draw(&mut self, pm: &mut Pixmap, s: &str, x: f32, baseline: f32, px: f32, rgb: u32, st: Style) {
-        self.draw_inner(pm, s, x, baseline, px, rgb, st, false, 0.0, 0.0);
+        self.draw_inner(pm, s, x, baseline, px, rgb, st, None, 0.0, 0.0);
     }
 
     /// Draw `s` centred on (cx, cy) (vertically by ascent/descent like Skia
     /// code in the Python viewer). `rotated` reads bottom-to-top.
     pub fn draw_centered(&mut self, pm: &mut Pixmap, s: &str, cx: f32, cy: f32, px: f32, rgb: u32, st: Style, rotated: bool) {
+        let angle = if rotated { -std::f32::consts::FRAC_PI_2 } else { 0.0 };
+        self.draw_centered_angle(pm, s, cx, cy, px, rgb, st, angle);
+    }
+
+    /// Like `draw_centered`, the text running along `angle` radians
+    /// (screen space, y down; 0 = left to right, -pi/2 = bottom to top).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_centered_angle(&mut self, pm: &mut Pixmap, s: &str, cx: f32, cy: f32, px: f32, rgb: u32, st: Style, angle: f32) {
         let w = self.width(s, px, st);
         let (a, d) = self.ascent_descent(px, st);
-        if rotated {
+        if angle.abs() > 1e-4 {
             // Local frame: text runs along +lx, baseline offset ly from centre.
             let lx0 = -w / 2.0;
             let ly_base = (a - d) / 2.0;
-            self.draw_inner(pm, s, lx0, ly_base, px, rgb, st, true, cx, cy);
+            self.draw_inner(pm, s, lx0, ly_base, px, rgb, st, Some((angle.sin(), angle.cos())), cx, cy);
         } else {
-            self.draw_inner(pm, s, cx - w / 2.0, cy + (a - d) / 2.0, px, rgb, st, false, 0.0, 0.0);
+            self.draw_inner(pm, s, cx - w / 2.0, cy + (a - d) / 2.0, px, rgb, st, None, 0.0, 0.0);
         }
     }
 
@@ -167,7 +175,7 @@ impl Fonts {
         px: f32,
         rgb: u32,
         st: Style,
-        rotated: bool,
+        ang: Option<(f32, f32)>,
         cx: f32,
         cy: f32,
     ) {
@@ -192,7 +200,10 @@ impl Fonts {
                         }
                         let lx = gx0 + col as f32;
                         let ly = gy0 + row as f32;
-                        let (sx, sy) = if rotated { (cx + ly, cy - lx) } else { (lx, ly) };
+                        let (sx, sy) = match ang {
+                            Some((sn, cs)) => (cx + lx * cs - ly * sn, cy + lx * sn + ly * cs),
+                            None => (lx, ly),
+                        };
                         let (sx, sy) = (sx.round() as i32, sy.round() as i32);
                         if sx < 0 || sy < 0 || sx >= pw || sy >= ph {
                             continue;

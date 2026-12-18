@@ -145,6 +145,153 @@ pub fn pin_min_distance(pts: &[(f64, f64)], pitch: f64) -> Option<f64> {
     best.map(f64::sqrt)
 }
 
+/// Convex hull (Andrew monotone chain) of `pts`, counter-clockwise.
+fn convex_hull(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut p: Vec<(f64, f64)> = pts.to_vec();
+    p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut h: Vec<(f64, f64)> = Vec::new();
+    for &q in &p {
+        while h.len() >= 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+            h.pop();
+        }
+        h.push(q);
+    }
+    let lower = h.len() + 1;
+    for &q in p.iter().rev().skip(1) {
+        while h.len() >= lower && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+            h.pop();
+        }
+        h.push(q);
+    }
+    h.pop();
+    h
+}
+
+/// Most common direction (folded into (-45, 45] degrees) from a pin to its
+/// nearest neighbour, if at least half of the pins agree within 2 degrees.
+fn dominant_neighbour_angle(pts: &[(f64, f64)]) -> Option<f64> {
+    let n = pts.len();
+    if !(3..=400).contains(&n) {
+        return None;
+    }
+    let q = std::f64::consts::FRAC_PI_2;
+    let mut angs: Vec<f64> = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut best = (f64::MAX, 0.0f64);
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let (dx, dy) = (pts[j].0 - pts[i].0, pts[j].1 - pts[i].1);
+            let d2 = dx * dx + dy * dy;
+            if d2 > 1e-12 && d2 < best.0 {
+                best = (d2, dy.atan2(dx));
+            }
+        }
+        if best.0 < f64::MAX {
+            angs.push((best.1 + q / 2.0).rem_euclid(q) - q / 2.0);
+        }
+    }
+    if angs.len() * 2 < n {
+        return None;
+    }
+    let tol = 2.0f64.to_radians();
+    let mut best: Option<(usize, f64)> = None;
+    for &a in &angs {
+        // compare circularly (period 90 degrees)
+        let cnt = angs
+            .iter()
+            .filter(|&&b| {
+                let d = (a - b).rem_euclid(q);
+                d.min(q - d) <= tol
+            })
+            .count();
+        if best.map_or(true, |(c, _)| cnt > c) {
+            best = Some((cnt, a));
+        }
+    }
+    let (cnt, a) = best?;
+    if cnt * 2 >= n { Some(a) } else { None }
+}
+
+/// Tilt of a component whose file gives no rotation (.brd and the like): the
+/// angle (radians, within +-45 deg) of the smallest rectangle around the pins,
+/// or None when the part sits square to the axes (or the gain is marginal).
+fn oblique_angle(pts: &[(f64, f64)]) -> Option<f64> {
+    if pts.len() < 2 {
+        return None;
+    }
+    // Dominant direction between neighbouring pins (rows of pins show the
+    // part's orientation even when a stray pin spoils the bounding box).
+    if let Some(dir) = dominant_neighbour_angle(pts) {
+        return if dir.abs() < 2.0f64.to_radians() { None } else { Some(dir) };
+    }
+    let area_at = |th: f64| -> f64 {
+        let (c, s) = (th.cos(), th.sin());
+        let (mut a, mut b, mut cc, mut d) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in pts {
+            let (u, v) = (x * c + y * s, -x * s + y * c);
+            a = a.min(u);
+            cc = cc.max(u);
+            b = b.min(v);
+            d = d.max(v);
+        }
+        (cc - a) * (d - b)
+    };
+    let axis = area_at(0.0);
+    let hull = convex_hull(pts);
+    let n = hull.len();
+    let mut best: Option<(f64, f64)> = None; // (area, angle)
+    for i in 0..n {
+        let (a, b) = (hull[i], hull[(i + 1) % n]);
+        let mut th = (b.1 - a.1).atan2(b.0 - a.0);
+        // fold into (-45, 45] degrees
+        let q = std::f64::consts::FRAC_PI_2;
+        th = (th + q / 2.0).rem_euclid(q) - q / 2.0;
+        let ar = area_at(th);
+        if best.map_or(true, |(ba, _)| ar < ba) {
+            best = Some((ar, th));
+        }
+    }
+    let (ar, th) = best?;
+    if th.abs() < 2.0f64.to_radians() {
+        return None;
+    }
+    // collinear pins have zero area at any angle: take the pair's direction
+    if axis <= 1e-9 {
+        return if ar <= 1e-9 { Some(th) } else { None };
+    }
+    if ar <= 0.8 * axis { Some(th) } else { None }
+}
+
+/// Grid-style package (BGA): enough pins and a good share of them inside the
+/// outer ring, so the frame can hug the outermost pads.
+fn is_bga(local: &[(f64, f64)], pitch: f64) -> bool {
+    let n = local.len();
+    if n < 16 || pitch <= 0.0 {
+        return false;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in local {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let m = pitch * 0.5;
+    let inner = local.iter().filter(|&&(x, y)| x > x0 + m && x < x1 - m && y > y0 + m && y < y1 - m).count();
+    inner * 4 >= n
+}
+
+/// Pad ring radius as a fraction of the pad pitch (the viewer draws rings
+/// with the same fraction); a BGA frame is the pin box grown by one radius.
+pub const BGA_FRAME_FRAC: f64 = 0.30;
+
 impl Board {
     /// Derive per-board data that needs the whole model: unit scale and
     /// every component's body polygon. Call once after parsing.
@@ -172,18 +319,33 @@ impl Board {
                 pitches.push(0.0);
                 continue;
             }
-            let th = c.rot.to_radians();
+            let mut th = c.rot.to_radians();
+            let to_local = |th: f64| -> Vec<(f64, f64)> {
+                let (ct, st) = (th.cos(), th.sin());
+                // Pin offsets in the shape's own frame: R(-rot) * (abs - origin).
+                pins.iter()
+                    .map(|p| {
+                        let dx = p.x - c.x;
+                        let dy = p.y - c.y;
+                        (dx * ct + dy * st, -dx * st + dy * ct)
+                    })
+                    .collect()
+            };
+            let mut local = to_local(th);
+            // No rotation in the file (and no drawn body): find the tilt from the pins.
+            // (.brd / .bv give only an axis-aligned rectangle around the part.)
+            let mut tilted = false;
+            let no_rot_source = c.local_bbox.is_none() || c.shape.starts_with("_brd_") || c.shape.starts_with("_bv_");
+            if no_rot_source && c.rot == 0.0 {
+                let world: Vec<(f64, f64)> = pins.iter().map(|p| (p.x - c.x, p.y - c.y)).collect();
+                if let Some(a) = oblique_angle(&world) {
+                    th = a;
+                    local = to_local(th);
+                    tilted = true;
+                }
+            }
             let (ct, st) = (th.cos(), th.sin());
-            // Pin offsets in the shape's own frame: R(-rot) * (abs - origin).
-            let local: Vec<(f64, f64)> = pins
-                .iter()
-                .map(|p| {
-                    let dx = p.x - c.x;
-                    let dy = p.y - c.y;
-                    (dx * ct + dy * st, -dx * st + dy * ct)
-                })
-                .collect();
-            let raw = match c.local_bbox {
+            let raw = match c.local_bbox.filter(|_| !tilted) {
                 Some(b) => b,
                 None => {
                     let (mut a, mut b, mut cc, mut d) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -217,7 +379,19 @@ impl Board {
                 polys.push(None);
                 continue;
             }
-            let p = padded_outline_bbox(raw, &local, upm);
+            let p = if is_bga(&local, pp) {
+                let (mut a, mut b, mut cc, mut d) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for &(x, y) in &local {
+                    a = a.min(x);
+                    cc = cc.max(x);
+                    b = b.min(y);
+                    d = d.max(y);
+                }
+                let r = pp * BGA_FRAME_FRAC;
+                [a - r, b - r, cc + r, d + r]
+            } else {
+                padded_outline_bbox(raw, &local, upm)
+            };
             let corners = [(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])];
             let mut poly = [[0.0; 2]; 4];
             for (i, (rx, ry)) in corners.iter().enumerate() {
