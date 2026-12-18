@@ -986,18 +986,6 @@ impl BoardView {
         let net = net_name(pin);
         lines.push(format!(" Pin: {}", pin.name));
         lines.push(format!(" Net: {}", if net.is_empty() { "-" } else { &net }));
-        lines.push(format!(" Info: {}", if c.device.is_empty() { "\u{2014}" } else { &c.device }));
-        lines.push(TIP_RULE.to_string());
-        if lo > 0 {
-            lines.push("  ...".to_string());
-        }
-        for r in &rows[lo..hi] {
-            let mark = if r.0 == pin.name { '>' } else { ' ' };
-            lines.push(format!("{} {}: {}", mark, r.0, if r.1.is_empty() { "-" } else { &r.1 }));
-        }
-        if hi < n {
-            lines.push("  ...".to_string());
-        }
         (c.refdes.clone(), lines)
     }
 }

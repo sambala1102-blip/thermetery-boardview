@@ -944,13 +944,14 @@ impl App {
         if !moved || idx == 0 || self.tab_rects.len() != self.tabs.len() {
             return;
         }
-        let (_, w_d) = self.tab_rects[idx];
-        let centre = fx - grab + w_d / 2.0;
+        let _ = grab;
+        // the tab under the pointer is where the dragged tab goes
         let mut target = 1;
         for (j, &(x, w)) in self.tab_rects.iter().enumerate().skip(1) {
-            if j != idx && x + w / 2.0 < centre {
-                target += 1;
+            if fx >= x {
+                target = j;
             }
+            let _ = w;
         }
         let target = target.min(self.tabs.len() - 1);
         if target == idx {
