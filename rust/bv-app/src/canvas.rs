@@ -384,11 +384,37 @@ impl BoardView {
         self.sel_comp = ci;
         if center {
             if let Some(i) = ci {
-                let c = &self.board.components[i];
-                let (x, y) = (c.x, c.y);
+                let (x, y) = self.comp_centre(i);
                 self.center_on(x, y);
             }
         }
+    }
+
+    fn comp_centre(&self, ci: usize) -> (f64, f64) {
+        let b = self.board.components[ci].bbox;
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    }
+
+    /// Zoom in on the selected component (about a quarter of the canvas
+    /// wide) and centre it.
+    pub fn zoom_to_selected(&mut self) {
+        let Some(ci) = self.sel_comp else { return };
+        if self.w < 30.0 || self.h < 30.0 {
+            return;
+        }
+        let l = self.board.components[ci].layer;
+        if l != self.layer {
+            self.set_layer(l);
+        }
+        if let Some(q) = self.poly_screen(ci) {
+            let (x0, y0, x1, y1) = Self::bbox_pts(&q);
+            let factor = (self.w * 0.25 / (x1 - x0).max(1e-6)).min(self.h * 0.35 / (y1 - y0).max(1e-6));
+            self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        } else {
+            self.zoom = 12.0f64.clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+        let (x, y) = self.comp_centre(ci);
+        self.center_on(x, y);
     }
 
     pub fn select_pin(&mut self, pin: Option<usize>, center: bool) {

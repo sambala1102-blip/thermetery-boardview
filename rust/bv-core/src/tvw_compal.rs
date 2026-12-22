@@ -495,10 +495,7 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         let shown: HashMap<i64, u32> = chip.pins.iter().copied().collect();
         let comp = board.components.len() as u32;
         let pin_start = board.pins.len() as u32;
-        let (ox, oy) = (chip.x as f64, chip.y as f64);
-        let (st, ct) = (-(chip.rot as f64)).to_radians().sin_cos();
-        let mut local = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-        let mut bbox = local;
+        let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for (k, &(a, b)) in master.pin_locals.iter().enumerate() {
             let (wy, wx) = pin_world(chip, a, b, layer, negate);
             let net = match pads.get(&(wy, wx)).and_then(|&id| nets.get(id as usize)) {
@@ -510,12 +507,22 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             };
             let number = shown.get(&(k as i64)).copied().unwrap_or(k as u32 + 1);
             let (x, y) = (wx as f64, wy as f64);
-            // pin in the chip's own (unrotated) frame, for the body outline
-            let (rx, ry) = (x - ox, y - oy);
-            let (lx, ly) = (rx * ct - ry * st, rx * st + ry * ct);
-            local = [local[0].min(lx), local[1].min(ly), local[2].max(lx), local[3].max(ly)];
             bbox = [bbox[0].min(x), bbox[1].min(y), bbox[2].max(x), bbox[3].max(y)];
             board.pins.push(Pin { name: number.to_string(), x, y, net, comp });
+        }
+        // Component origin = centre of the pins (the file's (X, Y) is a corner).
+        let (ox, oy) = if board.pins.len() as u32 > pin_start {
+            ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
+        } else {
+            (chip.x as f64, chip.y as f64)
+        };
+        // the pins in the chip's own (unrotated) frame, for the body outline
+        let (st, ct) = (-(chip.rot as f64)).to_radians().sin_cos();
+        let mut local = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for p in &board.pins[pin_start as usize..] {
+            let (rx, ry) = (p.x - ox, p.y - oy);
+            let (lx, ly) = (rx * ct - ry * st, rx * st + ry * ct);
+            local = [local[0].min(lx), local[1].min(ly), local[2].max(lx), local[3].max(ly)];
         }
         let pin_count = board.pins.len() as u32 - pin_start;
         if pin_count == 0 {

@@ -79,6 +79,9 @@ enum Act {
     Thumb(u8),
     Track(u8),
     PopupArea,
+    CtxCopy,
+    CtxPaste,
+    CtxArea,
 }
 
 #[derive(Clone, Copy)]
@@ -280,6 +283,7 @@ pub struct App {
     tab_rects: Vec<(f32, f32)>,     // x, width of every tab as last drawn
     tab_scroll: f32,                // how far the scrolling tabs are shifted left
     tab_seen: (usize, usize),       // (current tab, tab count) the strip was last fitted to
+    ctx_menu: Option<(u8, f32, f32)>, // right-click menu of an entry box: which, x, y
     tab_drag: Option<(usize, f32, f32, bool)>, // tab index, grab offset in the tab, press x, moved
 }
 
@@ -629,6 +633,7 @@ impl App {
             tab_rects: Vec::new(),
             tab_scroll: 0.0,
             tab_seen: (usize::MAX, 0),
+            ctx_menu: None,
             tab_drag: None,
         };
         app.refresh_home();
@@ -765,6 +770,67 @@ impl App {
             self.draw_board(pm, top);
         }
         self.draw_popup(pm);
+        self.draw_ctx_menu(pm);
+    }
+
+    /// Copy / Paste menu opened by right-clicking the Component or Net box.
+    fn draw_ctx_menu(&mut self, pm: &mut Pixmap) {
+        let Some((which, mx, my)) = self.ctx_menu else { return };
+        let s = self.s as f32;
+        let px = 12.0 * s;
+        let has_text = self.board().is_some_and(|b| if which == 0 { !b.comp.text.is_empty() } else { !b.net.text.is_empty() });
+        let can_paste = clip::get_text().is_some_and(|t| !t.trim().is_empty());
+        let (w, row) = (120.0 * s, 24.0 * s);
+        let h = 2.0 * row + 4.0;
+        let x = mx.min(self.w - w - 2.0).max(0.0);
+        let y = my.min(self.h - h - 2.0).max(0.0);
+        gfx::fill_rect(pm, x, y, w, h, 0xF9F9F9);
+        gfx::stroke_rect(pm, x, y, w, h, 0xA0A0A0);
+        self.hits.push(Hit { x, y, w, h, act: Act::CtxArea });
+        for (i, (label, on, act)) in [("Copy", has_text, Act::CtxCopy), ("Paste", can_paste, Act::CtxPaste)].into_iter().enumerate() {
+            let iy = y + 2.0 + i as f32 * row;
+            if on && self.hovered(x, iy, w, row) {
+                gfx::fill_rect(pm, x + 2.0, iy, w - 4.0, row, 0xB3D7FF);
+            }
+            let color = if on { 0x000000 } else { 0x9A9A9A };
+            text_mid(&mut self.fonts, pm, label, x + 24.0 * s, iy + row / 2.0, px, color, Style::Regular);
+            if on {
+                self.hits.push(Hit { x, y: iy, w, h: row, act });
+            }
+        }
+    }
+
+    /// Copy (or cut) an entry box: the selection, else everything.
+    fn entry_copy(&mut self, which: u8, cut: bool) {
+        let mut changed = false;
+        if let Some(b) = self.board() {
+            let e = if which == 0 { &mut b.comp } else { &mut b.net };
+            let sel = e.selected_text();
+            let t = if sel.is_empty() { e.text.clone() } else { sel };
+            if !t.is_empty() {
+                clip::set_text(&t);
+            }
+            if cut && e.delete_sel() {
+                changed = true;
+            }
+        }
+        if changed {
+            self.open_entry_popup(which, false);
+        }
+    }
+
+    fn entry_paste(&mut self, which: u8) {
+        let Some(t) = clip::get_text() else { return };
+        let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let t = t.trim();
+        if t.is_empty() {
+            return;
+        }
+        if let Some(b) = self.board() {
+            let e = if which == 0 { &mut b.comp } else { &mut b.net };
+            e.insert(t);
+        }
+        self.open_entry_popup(which, false);
     }
 
     fn hovered(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
@@ -1708,6 +1774,30 @@ impl App {
         let (fx, fy) = (x as f32, y as f32);
         self.mouse = (fx, fy);
         let act = self.hit_at(fx, fy);
+        if let Some((which, _, _)) = self.ctx_menu {
+            match act {
+                Some(Act::CtxArea) => return,
+                Some(Act::CtxCopy) | Some(Act::CtxPaste) => {
+                    if button == 0 {
+                        self.ctx_menu = None;
+                        if act == Some(Act::CtxCopy) {
+                            self.entry_copy(which, false);
+                        } else {
+                            self.entry_paste(which);
+                        }
+                    }
+                    return;
+                }
+                _ => self.ctx_menu = None,
+            }
+        }
+        if button == 1 && matches!(act, Some(Act::CompEntry) | Some(Act::NetEntry)) {
+            let which = if act == Some(Act::CompEntry) { 0 } else { 1 };
+            self.popup = None;
+            self.focus = Some(which);
+            self.ctx_menu = Some((which, fx, fy));
+            return;
+        }
         // clicking anywhere outside an open popup closes it (the entry
         // or drop button then handles the click itself)
         if self.popup.is_some() {
@@ -1786,6 +1876,7 @@ impl App {
             }
             Act::PopupItem(i) => self.popup_commit(i),
             Act::PopupArea => {}
+            Act::CtxCopy | Act::CtxPaste | Act::CtxArea => {}
             Act::Mirror => self.on_board(|b| b.view.toggle_mirror()),
             Act::RotL => self.on_board(|b| b.view.rotate(1)),
             Act::RotR => self.on_board(|b| b.view.rotate(-1)),
@@ -1830,6 +1921,9 @@ impl App {
             Act::HeadSel(k) => self.on_board(|b| {
                 b.head_sel = Some(k);
                 b.sel_rows = None;
+                if k == 0 {
+                    b.view.zoom_to_selected();
+                }
             }),
             Act::Canvas => {
                 if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
@@ -1969,6 +2063,7 @@ impl App {
 
     /// Keyboard. `text` is the typed text (empty for non-printing keys).
     pub fn key(&mut self, named: Option<NamedK>, text: &str, ctrl: bool, shift: bool) {
+        self.ctx_menu = None;
         // ---- app-wide shortcuts ----
         if ctrl {
             match named {
@@ -2017,37 +2112,8 @@ impl App {
                             if which == 0 { b.comp.select_all() } else { b.net.select_all() }
                         }
                     }
-                    "c" | "x" => {
-                        let cut = k == "x";
-                        let mut changed = false;
-                        if let Some(b) = self.board() {
-                            let e = if which == 0 { &mut b.comp } else { &mut b.net };
-                            let sel = e.selected_text();
-                            let t = if sel.is_empty() { e.text.clone() } else { sel };
-                            if !t.is_empty() {
-                                clip::set_text(&t);
-                            }
-                            if cut && e.delete_sel() {
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            self.open_entry_popup(which, false);
-                        }
-                    }
-                    "v" => {
-                        if let Some(t) = clip::get_text() {
-                            let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                            let t = t.trim().to_string();
-                            if !t.is_empty() {
-                                if let Some(b) = self.board() {
-                                    let e = if which == 0 { &mut b.comp } else { &mut b.net };
-                                    e.insert(&t);
-                                }
-                                self.open_entry_popup(which, false);
-                            }
-                        }
-                    }
+                    "c" | "x" => self.entry_copy(which, k == "x"),
+                    "v" => self.entry_paste(which),
                     _ => {}
                 }
             } else if self.cur != 0 {
@@ -2123,7 +2189,7 @@ impl App {
             (_, "p") => self.on_board(toggle_pads),
             (_, "i") => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             (_, "m") => self.on_board(|b| b.view.toggle_mirror()),
-            (_, "r") => self.on_board(|b| b.view.rotate(-1)),
+            (_, "r") => self.on_board(|b| b.view.rotate(1)),
             _ => {}
         }
     }
