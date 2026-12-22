@@ -42,7 +42,7 @@ pub fn load(path: &Path) -> Result<Board, String> {
                 brd::parse_bytes(&data, &name)
             }
         }
-        "brd" | "brd2" => {
+        "brd" | "brd2" | "gr" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
             brd::parse_bytes(&data, &name)
         }

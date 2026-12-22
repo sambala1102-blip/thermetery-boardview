@@ -2318,7 +2318,7 @@ fn pick_file() -> Option<PathBuf> {
     let mut filter: Vec<u16> = Vec::new();
     for part in [
         "Board files",
-        "*.bdv;*.brd;*.brd2;*.cad;*.bv;*.pcb;*.fz;*.tvw;*.asc",
+        "*.bdv;*.brd;*.brd2;*.gr;*.cad;*.bv;*.pcb;*.fz;*.tvw;*.asc",
         "All files",
         "*.*",
     ] {
