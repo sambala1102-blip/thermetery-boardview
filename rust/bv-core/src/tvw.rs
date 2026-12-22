@@ -15,8 +15,7 @@
 //! matched to the pin world positions (50 file-unit tolerance).
 //!
 //! Not ported: trace/copper topology (`tvw_topology`, `tvw_trace_scanners`)
-//! and the Compal/Lenovo variant (`tvw_compal`); the latter is detected and
-//! reported as an error. Coordinates are raw file units (centi-mils).
+//! The Compal/Lenovo variant is detected here and handled by `tvw_compal`. Coordinates are raw file units (centi-mils).
 
 use crate::model::{Board, Component, Layer, Pin, NO_NET};
 use std::collections::{HashMap, HashSet};
@@ -195,14 +194,14 @@ fn is_pascal(buf: &[u8], off: usize, min_len: usize, max_len: usize) -> Option<&
     Some(s)
 }
 
-struct Chip {
-    off: usize,
+pub(crate) struct Chip {
+    pub(crate) off: usize,
     dev_name: String,
     footprint: String,
-    after_off: usize,
+    pub(crate) after_off: usize,
 }
 
-fn find_chip_headers(buf: &[u8]) -> Vec<Chip> {
+pub(crate) fn find_chip_headers(buf: &[u8]) -> Vec<Chip> {
     let mut out = Vec::new();
     let n = buf.len();
     for i in 0..n.saturating_sub(50) {
@@ -229,7 +228,7 @@ fn find_chip_headers(buf: &[u8]) -> Vec<Chip> {
     out
 }
 
-fn decode_refdes(buf: &[u8], marker_off: usize) -> Option<String> {
+pub(crate) fn decode_refdes(buf: &[u8], marker_off: usize) -> Option<String> {
     let start = marker_off.saturating_sub(60);
     let end = marker_off.saturating_sub(30);
     for off in start..end {
@@ -509,7 +508,7 @@ fn is_pascal_footprint_name(buf: &[u8], off: usize) -> Option<String> {
     Some(latin1(s))
 }
 
-fn find_sub(buf: &[u8], pat: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find_sub(buf: &[u8], pat: &[u8], from: usize) -> Option<usize> {
     if from >= buf.len() {
         return None;
     }
@@ -1008,7 +1007,7 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         at = p + COMPAL_R1_SIGNATURE.len();
     }
     if compal > COMPAL_R1_THRESHOLD {
-        return Err(format!("{name}: Compal/Lenovo .tvw variant is not supported yet"));
+        return crate::tvw_compal::parse_bytes(data, name);
     }
 
     let chips = find_chip_headers(data);

@@ -14,6 +14,7 @@ pub mod fz;
 pub mod model;
 pub mod outline;
 pub mod tvw;
+mod tvw_compal;
 
 pub use model::{Board, Component, Layer, Pin, NO_NET};
 
