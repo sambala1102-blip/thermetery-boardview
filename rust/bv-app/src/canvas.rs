@@ -153,7 +153,13 @@ fn pad_radius_px(pitch: f64, ppu: f64, floor: f64, frac: f64) -> f64 {
     if pitch <= 0.0 || ppu <= 0.0 {
         return floor;
     }
-    floor.max(pitch * ppu * frac)
+    // follows the zoom smoothly; never below a 1 px dot
+    (pitch * ppu * frac).max(floor.min(0.5))
+}
+
+/// Centre of the pixel holding `v`, so 1 px lines stay sharp.
+fn snap(v: f64) -> f32 {
+    v.floor() as f32 + 0.5
 }
 
 /// Component frame in screen space: origin, unit edge vectors and lengths.
@@ -419,21 +425,16 @@ impl BoardView {
 
     // ------------------------------------------------------------ pads overlay
 
+    /// Pads smaller than this on screen are drawn but not clickable.
     const ALL_PINS_MIN_PITCH_PX: f64 = 2.0;
-    const ALL_PINS_MAX_VISIBLE: f64 = 4000.0;
 
-    /// Components whose pads the "Pads" overlay shows/accepts clicks on:
-    /// on this layer, in view, pitch resolvable, within the pin budget
-    /// (fewest-pin parts first, like `_overlay_budget`).
+    /// Components whose pads the "Pads" overlay shows: all on this layer
+    /// that are in view (no pin budget, so pads never come and go).
     fn overlay_comps(&self) -> Vec<usize> {
         let (w, h) = (self.w, self.h);
-        let ppu = self.ppu();
-        let mut cand: Vec<(usize, f64, f64)> = Vec::new(); // (ci, n, frac*n)
+        let mut out = Vec::new();
         for (i, c) in self.board.components.iter().enumerate() {
             if c.layer != self.layer || c.pin_count == 0 {
-                continue;
-            }
-            if c.pad_pitch > 0.0 && c.pad_pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
                 continue;
             }
             let p0 = self.project(c.bbox[0], c.bbox[1]);
@@ -443,38 +444,21 @@ impl BoardView {
             if x1 < -8.0 || x0 > w + 8.0 || y1 < -8.0 || y0 > h + 8.0 {
                 continue;
             }
-            let mut frac = 1.0;
-            if x1 - x0 > 0.0 {
-                frac *= ((x1.min(w) - x0.max(0.0)) / (x1 - x0)).clamp(0.0, 1.0);
-            }
-            if y1 - y0 > 0.0 {
-                frac *= ((y1.min(h) - y0.max(0.0)) / (y1 - y0)).clamp(0.0, 1.0);
-            }
-            let n = c.pin_count as f64;
-            cand.push((i, n, n * frac));
+            out.push(i);
         }
-        let total: f64 = cand.iter().map(|c| c.2).sum();
-        if total > Self::ALL_PINS_MAX_VISIBLE {
-            cand.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-            let mut acc = 0.0;
-            let mut keep = Vec::new();
-            for c in cand {
-                if acc + c.2 > Self::ALL_PINS_MAX_VISIBLE {
-                    break;
-                }
-                acc += c.2;
-                keep.push(c);
-            }
-            return keep.into_iter().map(|c| c.0).collect();
-        }
-        cand.into_iter().map(|c| c.0).collect()
+        out
     }
 
     /// Pin under (cx, cy) among all overlay components: (component, pin).
     fn find_overlay_pin(&self, cx: f64, cy: f64) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize)> = None;
         let mut best_d = f64::MAX;
+        let ppu = self.ppu();
         for ci in self.overlay_comps() {
+            let pitch = self.board.components[ci].pad_pitch;
+            if pitch > 0.0 && pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
+                continue;
+            }
             if let Some(pi) = self.find_pin_at(ci, cx, cy) {
                 let p = &self.board.pins[pi];
                 let (sx, sy) = self.pin_screen(&self.frame_of(ci), p.x, p.y, self.ring_r(ci));
@@ -540,7 +524,8 @@ impl BoardView {
     }
 
     fn pad_floor(&self) -> f64 {
-        (1.2 * self.zoom.powf(0.35)).max(0.8)
+        // only used for parts whose pad pitch is unknown (single pads)
+        (1.2 * self.zoom.powf(0.35)).clamp(0.8, 6.0)
     }
 
     // ------------------------------------------------------------ hit tests
@@ -784,6 +769,9 @@ impl BoardView {
             }
             match self.poly_screen(i) {
                 None => {
+                    if self.show_all_pins && c.pin_count > 0 {
+                        continue; // drawn by the pads pass
+                    }
                     let (sx, sy) = self.project(c.x, c.y);
                     if sx >= -10.0 && sx <= w + 10.0 && sy >= -10.0 && sy <= h + 10.0 {
                         dots.push_circle(sx as f32, sy as f32, dot_r);
@@ -794,9 +782,9 @@ impl BoardView {
                     if x1 < -10.0 || x0 > w + 10.0 || y1 < -10.0 || y0 > h + 10.0 {
                         continue;
                     }
-                    bulk.move_to(poly[0].0 as f32, poly[0].1 as f32);
+                    bulk.move_to(snap(poly[0].0), snap(poly[0].1));
                     for q in &poly[1..] {
-                        bulk.line_to(q.0 as f32, q.1 as f32);
+                        bulk.line_to(snap(q.0), snap(q.1));
                     }
                     bulk.close();
                     let (pw, ph) = (x1 - x0, y1 - y0);
@@ -824,12 +812,16 @@ impl BoardView {
             fonts.draw_centered_angle(pm, &name, *cx, *cy, *size as f32, LABEL, Style::Bold, *ang);
         }
 
-        // Pads overlay: pads of every resolvable component on this layer.
+        // Pads overlay: pads of every component on this layer in view.
         if self.show_all_pins {
+            let mut rings = PathBuilder::new();
             for ci in self.overlay_comps() {
                 if Some(ci) != sel {
-                    self.draw_pins(pm, fonts, ci, w, h);
+                    self.draw_pins(pm, fonts, ci, w, h, &mut rings);
                 }
+            }
+            if let Some(p) = rings.finish() {
+                gfx::stroke_path(pm, &p, 1.0, PAD_RING, true);
             }
         }
 
@@ -846,7 +838,11 @@ impl BoardView {
         // Selected component's pads.
         if let Some(ci) = sel {
             if self.board.components[ci].layer == layer {
-                self.draw_pins(pm, fonts, ci, w, h);
+                let mut rings = PathBuilder::new();
+                self.draw_pins(pm, fonts, ci, w, h, &mut rings);
+                if let Some(p) = rings.finish() {
+                    gfx::stroke_path(pm, &p, 1.0, PAD_RING, true);
+                }
             }
         }
     }
@@ -922,7 +918,10 @@ impl BoardView {
         fit_label_font(max_len.max(1) as usize, 2.0 * pin_r, 2.0 * pin_r, 6.0, 14.0)
     }
 
-    fn draw_pins(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, w: f64, h: f64) {
+    /// One pad style at every zoom: a 1 px ring that grows with the zoom,
+    /// shrinking to a 1-2 px dot when too small to be a ring. Rings are
+    /// collected in `rings` and stroked together by the caller.
+    fn draw_pins(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, w: f64, h: f64, rings: &mut PathBuilder) {
         let c = &self.board.components[ci];
         let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
         let ring_on = pin_r >= PAD_RING_MIN_R;
@@ -931,25 +930,25 @@ impl BoardView {
         for pi in c.pin_start..c.pin_start + c.pin_count {
             let p = &self.board.pins[pi as usize];
             let (sx, sy) = self.pin_screen(&frame, p.x, p.y, pin_r);
-            if sx < -2.0 || sx > w + 2.0 || sy < -2.0 || sy > h + 2.0 {
+            if sx < -pin_r || sx > w + pin_r || sy < -pin_r || sy > h + pin_r {
                 continue;
             }
             let chosen = self.sel_pin == Some(pi as usize);
-            if ring_on {
-                if chosen {
-                    gfx::stroke_circle(pm, sx as f32, sy as f32, pin_r as f32, 2.0, SELECTED_PIN);
-                } else {
-                    gfx::stroke_circle(pm, sx as f32, sy as f32, pin_r as f32, 1.0, PAD_RING);
-                }
-                if let Some(px) = name_px {
-                    fonts.draw_centered(pm, &p.name, sx as f32, sy as f32, px as f32, PIN_NAME, Style::Bold, false);
-                    continue;
-                }
-            } else {
-                let r = if chosen { pin_r.max(3.5) } else { pin_r.max(2.5) };
-                gfx::fill_circle(pm, sx as f32, sy as f32, r as f32, if chosen { SELECTED_PIN } else { PAD_RING });
-            }
             if chosen {
+                if ring_on {
+                    gfx::stroke_circle(pm, snap(sx), snap(sy), pin_r as f32, 2.0, SELECTED_PIN);
+                } else {
+                    gfx::fill_circle(pm, snap(sx), snap(sy), 3.0, SELECTED_PIN);
+                }
+            } else if ring_on {
+                rings.push_circle(snap(sx), snap(sy), pin_r as f32);
+            } else {
+                let d: f32 = if pin_r < 1.0 { 1.0 } else { 2.0 };
+                gfx::fill_rect(pm, (sx as f32 - d / 2.0).round(), (sy as f32 - d / 2.0).round(), d, d, PAD_RING);
+            }
+            if let (true, Some(px)) = (ring_on, name_px) {
+                fonts.draw_centered(pm, &p.name, sx as f32, sy as f32, px as f32, PIN_NAME, Style::Bold, false);
+            } else if chosen {
                 let px = 10.0f32;
                 let (a, d) = fonts.ascent_descent(px, Style::Bold);
                 let baseline = sy as f32 + (a - d) / 2.0;
