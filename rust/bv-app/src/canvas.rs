@@ -13,7 +13,7 @@ use tiny_skia::{Path, PathBuilder, PixmapMut};
 
 // ---- palette (board_canvas.py THEME_*) ---------------------------------
 pub const BG: u32 = 0x000000;
-pub const OUTLINE: u32 = 0xFFFFFF;
+pub const OUTLINE: u32 = 0xD0D0D0;
 pub const SELECTED: u32 = 0xFF4040;
 pub const SELECTED_PIN: u32 = 0xFF3B3B;
 pub const LABEL: u32 = 0x8C8C8C;
@@ -788,6 +788,7 @@ impl BoardView {
         // Pass 1: bulk outlines, dots, auto-labels.
         let mut bulk = PathBuilder::new();
         let mut dots = PathBuilder::new();
+        let mut corners: Vec<(f32, f32)> = Vec::new();
         let mut labels: Vec<(usize, f32, f32, f64, f32)> = Vec::new();
         let sel = self.sel_comp;
         for (i, c) in self.board.components.iter().enumerate() {
@@ -814,6 +815,16 @@ impl BoardView {
                         bulk.line_to(snap(q.0), snap(q.1));
                     }
                     bulk.close();
+                    // A 1 px stroke only part-covers the corner pixel of an
+                    // upright rectangle; remember it and fill it afterwards.
+                    let at: [(f32, f32); 4] = std::array::from_fn(|k| (snap(poly[k].0), snap(poly[k].1)));
+                    for k in 0..4 {
+                        let (prev, here, next) = (at[(k + 3) % 4], at[k], at[(k + 1) % 4]);
+                        let square = (prev.0 == here.0 && next.1 == here.1) || (prev.1 == here.1 && next.0 == here.0);
+                        if square && prev != here && next != here {
+                            corners.push(here);
+                        }
+                    }
                     let (pw, ph) = (x1 - x0, y1 - y0);
                     if pw >= 3.0 || ph >= 3.0 {
                         if pw.max(ph) >= LABEL_MIN_PX / LABEL_H_FRAC {
@@ -830,6 +841,9 @@ impl BoardView {
         }
         if let Some(p) = bulk.finish() {
             gfx::stroke_path(pm, &p, 1.0, OUTLINE, true);
+        }
+        for (x, y) in corners {
+            gfx::fill_rect(pm, x - 0.5, y - 0.5, 1.0, 1.0, OUTLINE);
         }
         if let Some(p) = dots.finish() {
             gfx::fill_path(pm, &p, OUTLINE, true);

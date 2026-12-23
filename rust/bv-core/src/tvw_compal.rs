@@ -23,6 +23,9 @@ const NET_SEARCH_END: usize = 0xc40000;
 const LAYOUT_MIN_FP_AGREEMENT: f64 = 0.9;
 const TEST_POINT_FP_IDS: [i32; 6] = [235, 236, 237, 238, 239, 240];
 const PINLESS_MARKER_CLASSES: [u32; 2] = [18, 29];
+/// How far (file units) a pin of a part placed at an odd angle may sit from
+/// its pad: the file stores whole-degree angles and rounded coordinates.
+const ODD_ANGLE_PAD_TOL: i32 = 40;
 /// Python: `range(20, 9)` cap-section layer byte offsets, in preference order.
 const CAP_LAYER_OFFSETS: [usize; 2] = [20, 9];
 
@@ -425,9 +428,32 @@ fn frame_negated(chip: &Chip, layer: Layer, uniform: bool) -> bool {
     chip.class == 17 && !(straight && layer == Layer::Bottom)
 }
 
+/// Placed at something other than a multiple of 90 degrees.
+fn odd_angle(chip: &Chip) -> bool {
+    chip.rot % 90 != 0
+}
+
+/// The angle that turns the chip's own frame into the board frame. It is
+/// mirrored for odd-angle parts on the top side.
+fn body_angle(chip: &Chip, layer: Layer) -> f64 {
+    if odd_angle(chip) && layer == Layer::Top {
+        -(chip.rot as f64)
+    } else {
+        chip.rot as f64
+    }
+}
+
 /// Master-local (a, b) -> world (y, x).
 fn pin_world(chip: &Chip, a: i32, b: i32, layer: Layer, negate: bool) -> (i32, i32) {
-    let (mut dy, mut dx) = match chip.rot {
+    if odd_angle(chip) {
+        // At 0/90/180/270 this gives the same result as the table below in
+        // the "uniform" frame; no sign flips depend on the angle here.
+        let (x, y) = if layer == Layer::Bottom { (b as f64, -(a as f64)) } else { (b as f64, a as f64) };
+        let (s, c) = body_angle(chip, layer).to_radians().sin_cos();
+        let (dx, dy) = (x * c - y * s, x * s + y * c);
+        return (chip.f2.wrapping_add(dy.round() as i32), chip.f3.wrapping_add(dx.round() as i32));
+    }
+    let (mut dy, mut dx) = match chip.rot.rem_euclid(360) {
         0 => (a.wrapping_neg(), b.wrapping_neg()),
         90 => (b.wrapping_neg(), a),
         270 => (b, a.wrapping_neg()),
@@ -440,6 +466,68 @@ fn pin_world(chip: &Chip, a: i32, b: i32, layer: Layer, negate: bool) -> (i32, i
         dx = dx.wrapping_neg();
     }
     (chip.f2.wrapping_add(dy), chip.f3.wrapping_add(dx))
+}
+
+/// Net of the pad under a pin. Odd-angle parts take the nearest pad within
+/// the tolerance; `sorted` is the pad list in (y, x) order.
+fn pad_net(
+    chip: &Chip,
+    at: (i32, i32),
+    pads: &HashMap<(i32, i32), u32>,
+    sorted: &[((i32, i32), u32)],
+) -> Option<u32> {
+    if let Some(&net) = pads.get(&at) {
+        return Some(net);
+    }
+    if !odd_angle(chip) {
+        return None;
+    }
+    let tol = ODD_ANGLE_PAD_TOL;
+    let first = sorted.partition_point(|p| p.0 .0 < at.0.saturating_sub(tol));
+    sorted[first..]
+        .iter()
+        .take_while(|p| p.0 .0 <= at.0.saturating_add(tol))
+        .filter(|p| (p.0 .1 - at.1).abs() <= tol)
+        .min_by_key(|p| {
+            let (dy, dx) = ((p.0 .0 - at.0) as i64, (p.0 .1 - at.1) as i64);
+            (dy * dy + dx * dx, p.0)
+        })
+        .map(|p| p.1)
+}
+
+/// The footprint of every chip. `fp_id` usually points at it, but in some
+/// files it points elsewhere for part of the chips; the footprint name in the
+/// chip record is then the reliable one.
+fn resolve_masters(
+    chips: &[Chip],
+    masters: &[Master],
+    layers: &[Layer],
+    pads: &HashMap<(i32, i32), u32>,
+    uniform: bool,
+) -> Vec<usize> {
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, m) in masters.iter().enumerate() {
+        by_name.entry(fp_key(&m.name)).or_default().push(i);
+    }
+    chips
+        .iter()
+        .zip(layers)
+        .map(|(c, &l)| {
+            let by_id = c.fp_id as usize - 1;
+            if matches!(c.fp_name.as_str(), "" | "?") || fp_key(&masters[by_id].name) == fp_key(&c.fp_name) {
+                return by_id;
+            }
+            let Some(same_name) = by_name.get(fp_key(&c.fp_name)) else { return by_id };
+            let neg = frame_negated(c, l, uniform);
+            // most pins on pads, then the matching side, then file order
+            let rank = |i: usize| {
+                let m = &masters[i];
+                let hits = m.pin_locals.iter().filter(|&&(a, b)| pads.contains_key(&pin_world(c, a, b, l, neg))).count();
+                (hits, m.name.ends_with("_B") == (l == Layer::Bottom), std::cmp::Reverse(i))
+            };
+            same_name.iter().copied().max_by_key(|&i| rank(i)).unwrap_or(by_id)
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------ entry
@@ -485,12 +573,18 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             .sum()
     };
     let uniform = score(true) > score(false);
+    let footprints = resolve_masters(&chips, &masters, &layers, &pads, uniform);
+    let mut sorted_pads: Vec<((i32, i32), u32)> = Vec::new();
+    if chips.iter().any(odd_angle) {
+        sorted_pads = pads.iter().map(|(&k, &v)| (k, v)).collect();
+        sorted_pads.sort_unstable();
+    }
 
     let mut board = Board::default();
     let mut net_ids: HashMap<&str, u32> = HashMap::new();
     let mut placeholders = 0usize;
-    for (chip, &layer) in chips.iter().zip(&layers) {
-        let master = &masters[chip.fp_id as usize - 1];
+    for ((chip, &layer), &footprint) in chips.iter().zip(&layers).zip(&footprints) {
+        let master = &masters[footprint];
         let negate = frame_negated(chip, layer, uniform);
         let shown: HashMap<i64, u32> = chip.pins.iter().copied().collect();
         let comp = board.components.len() as u32;
@@ -498,7 +592,7 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for (k, &(a, b)) in master.pin_locals.iter().enumerate() {
             let (wy, wx) = pin_world(chip, a, b, layer, negate);
-            let net = match pads.get(&(wy, wx)).and_then(|&id| nets.get(id as usize)) {
+            let net = match pad_net(chip, (wy, wx), &pads, &sorted_pads).and_then(|id| nets.get(id as usize)) {
                 Some(n) if !n.is_empty() => *net_ids.entry(n.as_str()).or_insert_with(|| {
                     board.nets.push(n.clone());
                     board.nets.len() as u32 - 1
@@ -517,7 +611,8 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             (chip.x as f64, chip.y as f64)
         };
         // the pins in the chip's own (unrotated) frame, for the body outline
-        let (st, ct) = (-(chip.rot as f64)).to_radians().sin_cos();
+        let angle = body_angle(chip, layer);
+        let (st, ct) = (-angle).to_radians().sin_cos();
         let mut local = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for p in &board.pins[pin_start as usize..] {
             let (rx, ry) = (p.x - ox, p.y - oy);
@@ -545,7 +640,7 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             pin_start,
             pin_count,
             bbox,
-            rot: chip.rot as f64,
+            rot: angle,
             local_bbox: Some(local),
             poly: None,
             pad_pitch: 0.0,
