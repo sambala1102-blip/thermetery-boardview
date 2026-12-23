@@ -14,7 +14,7 @@ use crate::text::{Fonts, Style};
 use bv_core::{Layer, NO_NET};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::PixmapMut;
 
 pub const BUILD: &str = match option_env!("BV_BUILD") {
     Some(b) => b,
@@ -278,7 +278,6 @@ pub struct App {
     recent: Vec<String>,
     scroll_misc: [f32; 2], // popup, home
     last_entry_click: Option<(u8, Instant)>,
-    canvas_pm: Option<Pixmap>, // one board image shared by every tab
     row_drag: Option<u8>,
     tab_rects: Vec<(f32, f32)>,     // x, width of every tab as last drawn
     tab_scroll: f32,                // how far the scrolling tabs are shifted left
@@ -323,7 +322,7 @@ fn inside(x: f32, y: f32, h: &Hit) -> bool {
     x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h
 }
 
-fn text_mid(fonts: &mut Fonts, pm: &mut Pixmap, s: &str, x: f32, cy: f32, px: f32, rgb: u32, st: Style) {
+fn text_mid(fonts: &mut Fonts, pm: &mut PixmapMut, s: &str, x: f32, cy: f32, px: f32, rgb: u32, st: Style) {
     let (a, d) = fonts.ascent_descent(px, st);
     fonts.draw(pm, s, x, (cy + (a - d) / 2.0).round(), px, rgb, st);
 }
@@ -352,7 +351,7 @@ fn wrap_text(fonts: &mut Fonts, text: &str, px: f32, max_w: f32, max_lines: usiz
     lines.into_iter().map(|l| fonts.ellipsize(&l, px, Style::Regular, max_w)).collect()
 }
 
-fn text_right(fonts: &mut Fonts, pm: &mut Pixmap, s: &str, xr: f32, cy: f32, px: f32, rgb: u32, st: Style) {
+fn text_right(fonts: &mut Fonts, pm: &mut PixmapMut, s: &str, xr: f32, cy: f32, px: f32, rgb: u32, st: Style) {
     let w = fonts.width(s, px, st);
     text_mid(fonts, pm, s, xr - w, cy, px, rgb, st);
 }
@@ -628,7 +627,6 @@ impl App {
             recent: load_recent(),
             scroll_misc: [0.0, 0.0],
             last_entry_click: None,
-            canvas_pm: None,
             row_drag: None,
             tab_rects: Vec::new(),
             tab_scroll: 0.0,
@@ -753,7 +751,7 @@ impl App {
         v * self.s as f32
     }
 
-    pub fn draw(&mut self, pm: &mut Pixmap) {
+    pub fn draw(&mut self, pm: &mut PixmapMut) {
         pm.fill(tiny_skia::Color::from_rgba8(0xF0, 0xF0, 0xF0, 255));
         self.hits.clear();
         self.thumbs = [None; 3];
@@ -774,7 +772,7 @@ impl App {
     }
 
     /// Copy / Paste menu opened by right-clicking the Component or Net box.
-    fn draw_ctx_menu(&mut self, pm: &mut Pixmap) {
+    fn draw_ctx_menu(&mut self, pm: &mut PixmapMut) {
         let Some((which, mx, my)) = self.ctx_menu else { return };
         let s = self.s as f32;
         let px = 12.0 * s;
@@ -839,7 +837,7 @@ impl App {
 
     /// One tab, drawn at `x`. Its hit areas are clipped to [clip.0, clip.1].
     #[allow(clippy::too_many_arguments)]
-    fn tab_item(&mut self, pm: &mut Pixmap, i: usize, x: f32, tab_w: f32, h: f32, clip: (f32, f32)) {
+    fn tab_item(&mut self, pm: &mut PixmapMut, i: usize, x: f32, tab_w: f32, h: f32, clip: (f32, f32)) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let (ty, th) = (3.0 * s, h - 3.0 * s);
@@ -904,7 +902,7 @@ impl App {
     /// Tab strip: "Recent Files" stays pinned at the left, the other tabs
     /// scroll (mouse wheel, or automatically to keep the current one in view)
     /// and a button at the right lists every tab.
-    fn draw_tabbar(&mut self, pm: &mut Pixmap) {
+    fn draw_tabbar(&mut self, pm: &mut PixmapMut) {
         let s = self.s as f32;
         let (w, h) = (self.w, self.u(TAB_H));
         gfx::fill_rect(pm, 0.0, 0.0, w, h, BAR_BG);
@@ -1036,7 +1034,7 @@ impl App {
         self.tab_rects.clear();
     }
 
-    fn button(&mut self, pm: &mut Pixmap, label: &str, x: f32, y: f32, h: f32, on: bool, act: Act) -> f32 {
+    fn button(&mut self, pm: &mut PixmapMut, label: &str, x: f32, y: f32, h: f32, on: bool, act: Act) -> f32 {
         let s = self.s as f32;
         let px = 12.0 * s;
         let w = self.fonts.width(label, px, Style::Regular) + 20.0 * s;
@@ -1051,7 +1049,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn entry_box(&mut self, pm: &mut Pixmap, e: &Entry, hint: &str, x: f32, y: f32, w: f32, h: f32, focused: bool, act: Act) {
+    fn entry_box(&mut self, pm: &mut PixmapMut, e: &Entry, hint: &str, x: f32, y: f32, w: f32, h: f32, focused: bool, act: Act) {
         let s = self.s as f32;
         let px = 12.0 * s;
         gfx::fill_rect(pm, x, y, w, h, 0xFFFFFF);
@@ -1077,7 +1075,7 @@ impl App {
         self.hits.push(Hit { x, y, w, h, act });
     }
 
-    fn drop_btn(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, act: Act) {
+    fn drop_btn(&mut self, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, act: Act) {
         let s = self.s as f32;
         let hov = self.hovered(x, y, w, h);
         gfx::fill_rect(pm, x, y, w, h, if hov { BTN_HOVER_BG } else { BTN_BG });
@@ -1089,7 +1087,7 @@ impl App {
         self.hits.push(Hit { x, y, w, h, act });
     }
 
-    fn draw_board(&mut self, pm: &mut Pixmap, top: f32) {
+    fn draw_board(&mut self, pm: &mut PixmapMut, top: f32) {
         let s = self.s as f32;
         let (win_w, win_h) = (self.w, self.h);
         let tool_h = self.u(TOOLBAR_H);
@@ -1165,23 +1163,24 @@ impl App {
             let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) else { return };
             b.sync_panels();
             b.view.set_size(cw as f64, ch as f64);
-            let need = match &self.canvas_pm {
-                Some(p) => p.width() != cw || p.height() != ch,
-                None => true,
-            };
-            if need {
-                self.canvas_pm = Pixmap::new(cw.max(1), ch.max(1));
-            }
-            if let Some(cpm) = self.canvas_pm.as_mut() {
-                b.view.draw(cpm, &mut self.fonts);
+            // The board is drawn straight into the window image: the full-width
+            // rows under the toolbar, whose right part the panel then covers.
+            let (full_w, full_h) = (pm.width(), pm.height());
+            let by = (body_y as u32).min(full_h);
+            let rows = ch.max(1).min(full_h - by);
+            let start = by as usize * full_w as usize * 4;
+            let end = start + rows as usize * full_w as usize * 4;
+            if let Some(mut cpm) = PixmapMut::from_bytes(&mut pm.data_mut()[start..end], full_w, rows) {
+                b.view.draw(&mut cpm, &mut self.fonts);
                 // tooltip
                 if b.view.hover_enabled && b.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
                     if let Some((ci, pi)) = b.hover {
                         let (hdr, lines) = b.view.tooltip_text(ci, pi);
-                        draw_tooltip(cpm, &mut self.fonts, &hdr, &lines, b.mouse.0 as f32, b.mouse.1 as f32, s);
+                        draw_tooltip(&mut cpm, &mut self.fonts, &hdr, &lines, b.mouse.0 as f32, b.mouse.1 as f32, s, cw as f32);
                     }
                 }
-                pm.draw_pixmap(0, body_y as i32, cpm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                // clear what the board pass painted right of the canvas
+                gfx::fill_rect(&mut cpm, cw as f32, 0.0, (full_w.saturating_sub(cw)) as f32, rows as f32, FACE);
             }
             b.last_canvas = (0.0, body_y, canvas_w, body_h);
         }
@@ -1206,7 +1205,7 @@ impl App {
         }
     }
 
-    fn draw_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    fn draw_panel(&mut self, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let tab_h = 24.0 * s;
@@ -1243,7 +1242,7 @@ impl App {
     /// Scrolling row area with a scrollbar. Returns (first row, y offset of
     /// that row, number of visible rows, scrollbar width).
     #[allow(clippy::too_many_arguments)]
-    fn list_area(&mut self, pm: &mut Pixmap, id: u8, x: f32, y: f32, w: f32, h: f32, n: usize, rh: f32, scroll: &mut f32) -> (usize, f32, usize, f32) {
+    fn list_area(&mut self, pm: &mut PixmapMut, id: u8, x: f32, y: f32, w: f32, h: f32, n: usize, rh: f32, scroll: &mut f32) -> (usize, f32, usize, f32) {
         let s = self.s as f32;
         let content = n as f32 * rh;
         let max_scroll = (content - h).max(0.0);
@@ -1256,7 +1255,7 @@ impl App {
             sw = 14.0 * s;
             let tx = x + w - sw;
             gfx::fill_rect(pm, tx, y, sw, h, 0xF0F0F0);
-            let th = (h * h / content).clamp(20.0 * s, h);
+            let th = (h * h / content).max(20.0 * s).min(h);
             let ty = y + (h - th) * (*scroll / max_scroll);
             let hov = self.hovered(tx, ty, sw, th) || self.thumb.map(|t| t.0 == id).unwrap_or(false);
             gfx::fill_rect(pm, tx + 2.0 * s, ty, sw - 4.0 * s, th, if hov { 0x858585 } else { 0xC1C1C1 });
@@ -1285,7 +1284,7 @@ impl App {
     /// The old software's list: a sortable header, banded rows (also when
     /// empty), blue selected row. `cols`: (header, width px or 0 = rest, centred).
     #[allow(clippy::too_many_arguments)]
-    fn draw_tree(&mut self, pm: &mut Pixmap, panel: u8, x: f32, y: f32, w: f32, h: f32, cols: &[(&str, f32, bool)], n: usize) {
+    fn draw_tree(&mut self, pm: &mut PixmapMut, panel: u8, x: f32, y: f32, w: f32, h: f32, cols: &[(&str, f32, bool)], n: usize) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let hh = 22.0 * s;
@@ -1390,7 +1389,7 @@ impl App {
         self.hits.extend(hits);
     }
 
-    fn draw_comp_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    fn draw_comp_panel(&mut self, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let (rf, desc, shape, n, head_sel) = {
@@ -1438,7 +1437,7 @@ impl App {
         self.draw_tree(pm, 0, x + 8.0 * s, cy, w - 16.0 * s, th, &cols, n);
     }
 
-    fn draw_net_panel(&mut self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    fn draw_net_panel(&mut self, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let (title, n, head_sel) = {
@@ -1465,7 +1464,7 @@ impl App {
         self.draw_tree(pm, 1, x + 8.0 * s, cy, w - 16.0 * s, tree_h, &cols, n);
     }
 
-    fn draw_home(&mut self, pm: &mut Pixmap, top: f32) {
+    fn draw_home(&mut self, pm: &mut PixmapMut, top: f32) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let (win_w, win_h) = (self.w, self.h);
@@ -1531,7 +1530,7 @@ impl App {
         }
     }
 
-    fn draw_popup(&mut self, pm: &mut Pixmap) {
+    fn draw_popup(&mut self, pm: &mut PixmapMut) {
         let s = self.s as f32;
         let px = 12.0 * s;
         let Some(p) = self.popup.as_mut() else { return };
@@ -1575,7 +1574,7 @@ impl App {
         if max_scroll > 0.0 {
             let tx = x + w - sw - 1.0;
             gfx::fill_rect(pm, tx, y + 1.0, sw, h - 2.0, 0xF0F0F0);
-            let th = ((h - 2.0) * (h - 2.0) / content).clamp(20.0 * s, h - 2.0);
+            let th = ((h - 2.0) * (h - 2.0) / content).max(20.0 * s).min(h - 2.0);
             let ty = y + 1.0 + (h - 2.0 - th) * (p.scroll / max_scroll);
             gfx::fill_rect(pm, tx + 2.0 * s, ty, sw - 4.0 * s, th, 0xC1C1C1);
             new_hits.push(Hit { x: tx, y: y + 1.0, w: sw, h: h - 2.0, act: Act::Track(2) });
@@ -2306,7 +2305,7 @@ fn toggle_pads(b: &mut BoardTab) {
     b.view.show_all_pins = b.pads;
 }
 
-fn draw_tooltip(pm: &mut Pixmap, fonts: &mut Fonts, header: &str, lines: &[String], mx: f32, my: f32, s: f32) {
+fn draw_tooltip(pm: &mut PixmapMut, fonts: &mut Fonts, header: &str, lines: &[String], mx: f32, my: f32, s: f32, max_w: f32) {
     let px = 12.0 * s;
     let pad = 6.0 * s;
     let lh = fonts.line_height(px, Style::Regular) + 1.0;
@@ -2320,7 +2319,7 @@ fn draw_tooltip(pm: &mut Pixmap, fonts: &mut Fonts, header: &str, lines: &[Strin
     let w = w + 2.0 * pad;
     let mut x = mx + 16.0 * s;
     let mut y = my + 16.0 * s;
-    if x + w > pm.width() as f32 {
+    if x + w > max_w {
         x = (mx - w - 8.0 * s).max(0.0);
     }
     if y + h > pm.height() as f32 {

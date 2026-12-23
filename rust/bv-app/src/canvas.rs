@@ -9,7 +9,7 @@
 use crate::gfx;
 use crate::text::{Fonts, Style};
 use bv_core::{Board, Layer, NO_NET};
-use tiny_skia::{Path, PathBuilder, Pixmap};
+use tiny_skia::{Path, PathBuilder, PixmapMut};
 
 // ---- palette (board_canvas.py THEME_*) ---------------------------------
 pub const BG: u32 = 0x000000;
@@ -777,8 +777,9 @@ impl BoardView {
     }
 
     /// Draw the whole canvas into `pm` (canvas-local coordinates).
-    pub fn draw(&mut self, pm: &mut Pixmap, fonts: &mut Fonts) {
-        let (w, h) = (pm.width() as f64, pm.height() as f64);
+    pub fn draw(&mut self, pm: &mut PixmapMut, fonts: &mut Fonts) {
+        // the image may be wider than the canvas (the panel is drawn over it)
+        let (w, h) = (self.w, self.h);
         pm.fill(tiny_skia::Color::BLACK);
         let layer = self.layer;
         let zoom = self.zoom;
@@ -873,7 +874,7 @@ impl BoardView {
         }
     }
 
-    fn draw_selected_comp(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, dot_r: f32) {
+    fn draw_selected_comp(&self, pm: &mut PixmapMut, fonts: &mut Fonts, ci: usize, dot_r: f32) {
         let c = &self.board.components[ci];
         match self.poly_screen(ci) {
             Some(poly) => {
@@ -895,7 +896,7 @@ impl BoardView {
         }
     }
 
-    fn draw_net(&mut self, pm: &mut Pixmap, w: f64, h: f64) {
+    fn draw_net(&mut self, pm: &mut PixmapMut, w: f64, h: f64) {
         let Some(net) = self.sel_net else { return };
         // Components of the net.
         let comps: Vec<usize> = self.net_components().clone();
@@ -947,7 +948,7 @@ impl BoardView {
     /// One pad style at every zoom: a 1 px ring that grows with the zoom,
     /// shrinking to a 1-2 px dot when too small to be a ring. Rings are
     /// collected in `rings` and stroked together by the caller.
-    fn draw_pins(&self, pm: &mut Pixmap, fonts: &mut Fonts, ci: usize, w: f64, h: f64, rings: &mut PathBuilder) {
+    fn draw_pins(&self, pm: &mut PixmapMut, fonts: &mut Fonts, ci: usize, w: f64, h: f64, rings: &mut PathBuilder) {
         let c = &self.board.components[ci];
         let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
         let ring_on = pin_r >= PAD_RING_MIN_R;

@@ -16,7 +16,7 @@ use app::{App, NamedK};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
-use tiny_skia::Pixmap;
+use tiny_skia::PixmapMut;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -27,7 +27,6 @@ use winit::window::{Window, WindowId};
 struct Gfx {
     window: Rc<Window>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
-    pixmap: Option<Pixmap>,
 }
 
 struct Shell {
@@ -50,18 +49,17 @@ impl Shell {
         if g.surface.resize(w, h).is_err() {
             return;
         }
-        let need_new = match &g.pixmap {
-            Some(p) => p.width() != size.width || p.height() != size.height,
-            None => true,
-        };
-        if need_new {
-            g.pixmap = Pixmap::new(size.width, size.height);
-        }
-        let Some(pm) = g.pixmap.as_mut() else { return };
-        app.draw(pm);
+        // Draw straight into the window's own buffer (no second image), then
+        // turn tiny-skia's RGBA bytes into softbuffer's 0x00RRGGBB words.
         let Ok(mut buf) = g.surface.buffer_mut() else { return };
-        for (dst, px) in buf.iter_mut().zip(pm.data().chunks_exact(4)) {
-            *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
+        let words: &mut [u32] = &mut buf;
+        // SAFETY: a u32 slice is valid as four times as many bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), words.len() * 4) };
+        let Some(mut pm) = PixmapMut::from_bytes(bytes, size.width, size.height) else { return };
+        app.draw(&mut pm);
+        for px in words.iter_mut() {
+            let [r, g, b, _] = px.to_ne_bytes();
+            *px = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
         }
         let _ = buf.present();
         let t = app.title();
@@ -106,7 +104,7 @@ impl ApplicationHandler for Shell {
             app.open_path(p);
         }
         self.app = Some(app);
-        self.gfx = Some(Gfx { window, surface, pixmap: None });
+        self.gfx = Some(Gfx { window, surface });
         self.request_redraw();
     }
 

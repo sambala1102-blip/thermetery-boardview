@@ -3,7 +3,7 @@
 
 //! Small drawing helpers on top of tiny-skia (colours are 0xRRGGBB).
 
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
 pub fn paint(rgb: u32, aa: bool) -> Paint<'static> {
     let mut p = Paint::default();
@@ -12,7 +12,7 @@ pub fn paint(rgb: u32, aa: bool) -> Paint<'static> {
     p
 }
 
-pub fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
+pub fn fill_rect(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -22,22 +22,22 @@ pub fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
 }
 
 /// 1 px rectangle outline inside (x, y, w, h).
-pub fn stroke_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
+pub fn stroke_rect(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
     fill_rect(pm, x, y, w, 1.0, rgb);
     fill_rect(pm, x, y + h - 1.0, w, 1.0, rgb);
     fill_rect(pm, x, y, 1.0, h, rgb);
     fill_rect(pm, x + w - 1.0, y, 1.0, h, rgb);
 }
 
-pub fn hline(pm: &mut Pixmap, x: f32, y: f32, w: f32, rgb: u32) {
+pub fn hline(pm: &mut PixmapMut, x: f32, y: f32, w: f32, rgb: u32) {
     fill_rect(pm, x, y, w, 1.0, rgb);
 }
 
-pub fn vline(pm: &mut Pixmap, x: f32, y: f32, h: f32, rgb: u32) {
+pub fn vline(pm: &mut PixmapMut, x: f32, y: f32, h: f32, rgb: u32) {
     fill_rect(pm, x, y, 1.0, h, rgb);
 }
 
-pub fn line(pm: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb: u32, round: bool) {
+pub fn line(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb: u32, round: bool) {
     let mut pb = PathBuilder::new();
     pb.move_to(x0, y0);
     pb.line_to(x1, y1);
@@ -50,12 +50,12 @@ pub fn line(pm: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb
     }
 }
 
-pub fn stroke_path(pm: &mut Pixmap, p: &Path, width: f32, rgb: u32, aa: bool) {
+pub fn stroke_path(pm: &mut PixmapMut, p: &Path, width: f32, rgb: u32, aa: bool) {
     let s = Stroke { width, ..Stroke::default() };
     pm.stroke_path(p, &paint(rgb, aa), &s, Transform::identity(), None);
 }
 
-pub fn fill_path(pm: &mut Pixmap, p: &Path, rgb: u32, aa: bool) {
+pub fn fill_path(pm: &mut PixmapMut, p: &Path, rgb: u32, aa: bool) {
     pm.fill_path(p, &paint(rgb, aa), FillRule::Winding, Transform::identity(), None);
 }
 
@@ -65,13 +65,13 @@ pub fn circle_path(cx: f32, cy: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-pub fn stroke_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, width: f32, rgb: u32) {
+pub fn stroke_circle(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, width: f32, rgb: u32) {
     if let Some(p) = circle_path(cx, cy, r) {
         stroke_path(pm, &p, width, rgb, true);
     }
 }
 
-pub fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, rgb: u32) {
+pub fn fill_circle(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, rgb: u32) {
     if let Some(p) = circle_path(cx, cy, r) {
         fill_path(pm, &p, rgb, true);
     }
