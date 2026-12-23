@@ -7,6 +7,8 @@
 
 pub const NO_NET: u32 = u32::MAX;
 
+use std::sync::Arc;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Top,
@@ -25,9 +27,9 @@ impl Layer {
 #[derive(Clone, Debug)]
 pub struct Component {
     pub refdes: String,
-    pub device: String,
+    pub device: Arc<str>,
     /// Footprint/shape name as shown in the panels.
-    pub shape: String,
+    pub shape: Arc<str>,
     /// Centre of the pin extents (file units converted to mils).
     pub x: f64,
     pub y: f64,
@@ -55,7 +57,7 @@ pub struct Component {
 
 #[derive(Clone, Debug)]
 pub struct Pin {
-    pub name: String,
+    pub name: Arc<str>,
     /// Absolute board coordinates (mils).
     pub x: f64,
     pub y: f64,

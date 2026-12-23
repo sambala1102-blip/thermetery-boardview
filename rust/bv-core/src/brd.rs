@@ -169,7 +169,7 @@ impl Builder {
             let pin_start = board.pins.len() as u32;
             for (k, &(dx, dy)) in c.pins.iter().enumerate() {
                 board.pins.push(Pin {
-                    name: (k + 1).to_string(),
+                    name: (k + 1).to_string().into(),
                     x: c.x + dx,
                     y: c.y + dy,
                     net: sig.get(&(ci, k)).copied().unwrap_or(NO_NET),
@@ -178,9 +178,9 @@ impl Builder {
             }
             let b = c.rel_bbox;
             board.components.push(Component {
-                shape: format!("_brd_{}", c.refdes),
+                shape: format!("_brd_{}", c.refdes).into(),
                 refdes: c.refdes.clone(),
-                device: String::new(),
+                device: String::new().into(),
                 x: c.x,
                 y: c.y,
                 layer: c.layer,

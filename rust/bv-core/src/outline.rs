@@ -5,6 +5,8 @@
 //! friends) plus `CanvasCommon._component_polygon_world`.
 
 use crate::model::Board;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 const MILS_PER_MM: f64 = 39.37;
 const CENTIMILS_PER_MM: f64 = 3937.0;
@@ -295,7 +297,27 @@ pub const BGA_FRAME_FRAC: f64 = 0.30;
 impl Board {
     /// Derive per-board data that needs the whole model: unit scale and
     /// every component's body polygon. Call once after parsing.
+    /// Pin names ("1", "2", "A1"...), footprints and descriptions repeat
+    /// thousands of times: keep one copy of each and share it.
+    fn share_strings(&mut self) {
+        let mut pool: HashSet<Arc<str>> = HashSet::new();
+        let mut share = |s: &mut Arc<str>| match pool.get(s) {
+            Some(first) => *s = first.clone(),
+            None => {
+                pool.insert(s.clone());
+            }
+        };
+        for p in &mut self.pins {
+            share(&mut p.name);
+        }
+        for c in &mut self.components {
+            share(&mut c.device);
+            share(&mut c.shape);
+        }
+    }
+
     pub fn finalize(&mut self) {
+        self.share_strings();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for c in &self.components {
             x0 = x0.min(c.x);

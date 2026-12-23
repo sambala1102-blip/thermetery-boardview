@@ -89,12 +89,12 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             } else {
                 NO_NET
             };
-            board.pins.push(Pin { name: pname.clone(), x: *x, y: *y, net: nid, comp: comp_idx });
+            board.pins.push(Pin { name: pname.clone().into(), x: *x, y: *y, net: nid, comp: comp_idx });
         }
         board.components.push(Component {
             refdes: refdes.clone(),
-            device: String::new(),
-            shape: format!("_bv_{refdes}"),
+            device: String::new().into(),
+            shape: format!("_bv_{refdes}").into(),
             x: (x0 + x1) / 2.0,
             y: (y0 + y1) / 2.0,
             layer: *layer,

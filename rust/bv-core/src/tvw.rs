@@ -1210,14 +1210,14 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             y0 = y0.min(wy);
             y1 = y1.max(wy);
             let net = pin_net.get(&(ci, pn.as_str())).copied().unwrap_or(NO_NET);
-            board.pins.push(Pin { name: pn.clone(), x: wx, y: wy, net, comp: comp_i });
+            board.pins.push(Pin { name: pn.clone().into(), x: wx, y: wy, net, comp: comp_i });
         }
         let n = board.pins.len() as u32 - pin_start;
         let bbox = if n == 0 { [c.x, c.y, c.x, c.y] } else { [x0, y0, x1, y1] };
         board.components.push(Component {
             refdes: c.refdes.clone(),
-            device: c.device.clone(),
-            shape: c.shape.clone(),
+            device: c.device.clone().into(),
+            shape: c.shape.clone().into(),
             x: c.x,
             y: c.y,
             layer: c.layer,

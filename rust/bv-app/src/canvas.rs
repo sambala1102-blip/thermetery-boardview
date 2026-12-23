@@ -998,9 +998,9 @@ impl BoardView {
             .board
             .comp_pins(c)
             .iter()
-            .map(|p| (p.name.clone(), net_name(p)))
+            .map(|p| (p.name.to_string(), net_name(p)))
             .collect();
-        let cur = rows.iter().position(|r| r.0 == pin.name).unwrap_or(0);
+        let cur = rows.iter().position(|r| r.0[..] == pin.name[..]).unwrap_or(0);
         let n = rows.len();
         let lo = if n > MAX_ROWS {
             (cur as i64 - (MAX_ROWS / 2) as i64).clamp(0, (n - MAX_ROWS) as i64) as usize

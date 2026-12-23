@@ -207,17 +207,17 @@ fn asrock_style_parse() {
     assert_eq!((r1.x, r1.y, r1.rot), (1000.0, 2000.0, 90.0));
     let p = b.comp_pins(r1);
     assert!((p[0].x - 1000.0).abs() < 1e-9 && (p[0].y - 1025.0).abs() < 1e-9);
-    assert_eq!(p[0].name, "1");
+    assert_eq!(p[0].name, "1".into());
     assert_eq!(b.nets[p[0].net as usize], "GND");
     assert_eq!(b.components[1].layer, Layer::Bottom);
     assert_eq!(b.comp_pins(&b.components[1])[1].net, NO_NET);
     // duplicate pin numbers inside one part are renumbered 1..N
     let u3 = b.comp_pins(&b.components[2]);
-    assert_eq!((u3[0].name.as_str(), u3[1].name.as_str()), ("1", "2"));
+    assert_eq!((&u3[0].name[..], &u3[1].name[..]), ("1", "2"));
     // comma decimal separator
     assert_eq!(b.components[2].x, 5000.5);
     let h = &b.components[3];
-    assert_eq!((h.refdes.as_str(), h.device.as_str(), h.pin_count), ("HDR1", "HDR1", 1));
+    assert_eq!((h.refdes.as_str(), &h.device[..], h.pin_count), ("HDR1", "HDR1", 1));
     assert!(r1.local_bbox.is_some());
 }
 

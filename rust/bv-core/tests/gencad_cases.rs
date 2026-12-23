@@ -23,7 +23,7 @@ fn plain_component() {
     );
     assert_eq!(b.components.len(), 1);
     let c = &b.components[0];
-    assert_eq!((c.refdes.as_str(), c.device.as_str(), c.layer), ("R1", "RES", Layer::Top));
+    assert_eq!((c.refdes.as_str(), &c.device[..], c.layer), ("R1", "RES", Layer::Top));
     let p = b.comp_pins(c);
     assert!(close(p[0].x, 500.0) && close(p[0].y, 300.0));
     assert!(close(p[1].x, 600.0) && close(p[1].y, 300.0));

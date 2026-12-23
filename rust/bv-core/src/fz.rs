@@ -1323,7 +1323,7 @@ fn parse_extracta(text: &str) -> (Board, Vec<Option<&'static str>>, Vec<(String,
             x1 = x1.max(wx);
             y0 = y0.min(wy);
             y1 = y1.max(wy);
-            board.pins.push(Pin { name, x: wx, y: wy, net, comp: comp_i });
+            board.pins.push(Pin { name: name.into(), x: wx, y: wy, net, comp: comp_i });
         }
         let n = board.pins.len() as u32 - pin_start;
         let mut bbox = if n == 0 { [cx, cy, cx, cy] } else { [x0, y0, x1, y1] };
@@ -1340,8 +1340,8 @@ fn parse_extracta(text: &str) -> (Board, Vec<Option<&'static str>>, Vec<(String,
         }));
         board.components.push(Component {
             refdes: c.refdes.clone(),
-            device: c.device.clone(),
-            shape: c.refdes.clone(),
+            device: c.device.clone().into(),
+            shape: c.refdes.clone().into(),
             x: cx,
             y: cy,
             layer: if c.bottom { Layer::Bottom } else { Layer::Top },

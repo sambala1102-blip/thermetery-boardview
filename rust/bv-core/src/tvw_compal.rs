@@ -508,7 +508,7 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             let number = shown.get(&(k as i64)).copied().unwrap_or(k as u32 + 1);
             let (x, y) = (wx as f64, wy as f64);
             bbox = [bbox[0].min(x), bbox[1].min(y), bbox[2].max(x), bbox[3].max(y)];
-            board.pins.push(Pin { name: number.to_string(), x, y, net, comp });
+            board.pins.push(Pin { name: number.to_string().into(), x, y, net, comp });
         }
         // Component origin = centre of the pins (the file's (X, Y) is a corner).
         let (ox, oy) = if board.pins.len() as u32 > pin_start {
@@ -537,8 +537,8 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         };
         board.components.push(Component {
             refdes: chip.refdes.clone(),
-            device,
-            shape: format!("_compal_{}_{}", master.name, chip.refdes),
+            device: device.into(),
+            shape: format!("_compal_{}_{}", master.name, chip.refdes).into(),
             x: ox,
             y: oy,
             layer,

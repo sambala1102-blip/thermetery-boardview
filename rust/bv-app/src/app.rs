@@ -12,6 +12,7 @@ use crate::clip;
 use crate::gfx;
 use crate::text::{Fonts, Style};
 use bv_core::{Layer, NO_NET};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tiny_skia::PixmapMut;
@@ -198,14 +199,14 @@ struct Popup {
 
 struct NetRow {
     refdes: String,
-    pin: String,
+    pin: Arc<str>, // shared with the board
     layer: char,
-    device: String,
+    device: Arc<str>,
     pin_idx: usize,
 }
 
 struct CompRow {
-    pin: String,
+    pin: Arc<str>,
     net: String,
     pin_idx: usize,
 }
@@ -473,10 +474,10 @@ impl BoardTab {
         let b = &self.view.board;
         let c = &b.components[ci];
         self.comp_ref = c.refdes.clone();
-        self.comp_desc = c.device.clone();
+        self.comp_desc = c.device.to_string();
         // .cad: the description is the part line, the shape adds nothing
         let is_cad = self.path.extension().map_or(false, |e| e.eq_ignore_ascii_case("cad"));
-        self.comp_shape = if is_cad && !c.device.is_empty() { String::new() } else { c.shape.clone() };
+        self.comp_shape = if is_cad && !c.device.is_empty() { String::new() } else { c.shape.to_string() };
         let pins = b.comp_pins(c);
         let mut rows: Vec<CompRow> = Vec::new();
         for (k, p) in pins.iter().enumerate() {
@@ -1274,10 +1275,10 @@ impl App {
         let Some(Tab::Board(b)) = self.tabs.get(self.cur) else { return None };
         if panel == 0 {
             let r = b.comp_rows.get(idx)?;
-            Some((vec![r.pin.clone(), r.net.clone()], r.pin_idx))
+            Some((vec![r.pin.to_string(), r.net.clone()], r.pin_idx))
         } else {
             let r = b.net_rows.get(idx)?;
-            Some((vec![r.layer.to_string(), r.refdes.clone(), r.pin.clone(), r.device.clone()], r.pin_idx))
+            Some((vec![r.layer.to_string(), r.refdes.clone(), r.pin.to_string(), r.device.to_string()], r.pin_idx))
         }
     }
 

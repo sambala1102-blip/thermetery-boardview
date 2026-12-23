@@ -345,12 +345,12 @@ pub fn build_model(texts: &HashMap<String, String>) -> Result<Board, String> {
         let pin_start = board.pins.len() as u32;
         for (name, x, y, net) in my_pins {
             let net = intern(&mut board, net);
-            board.pins.push(Pin { name: name.clone(), x: *x, y: *y, net, comp: comp_idx });
+            board.pins.push(Pin { name: name.clone().into(), x: *x, y: *y, net, comp: comp_idx });
         }
         board.components.push(Component {
             refdes: refdes.clone(),
-            device: part.device.clone(),
-            shape: format!("_asc_{refdes}"),
+            device: part.device.clone().into(),
+            shape: format!("_asc_{refdes}").into(),
             x: cx,
             y: cy,
             layer: part.layer,
@@ -424,11 +424,11 @@ fn add_via_nails(
         }
         let comp_idx = board.components.len() as u32;
         let pin_start = board.pins.len() as u32;
-        board.pins.push(Pin { name: "1".to_string(), x: px, y: py, net, comp: comp_idx });
+        board.pins.push(Pin { name: "1".to_string().into(), x: px, y: py, net, comp: comp_idx });
         board.components.push(Component {
-            shape: format!("_asc_nail_{nail}"),
+            shape: format!("_asc_nail_{nail}").into(),
             refdes: nail,
-            device: "ICT nail (via)".to_string(),
+            device: "ICT nail (via)".to_string().into(),
             x: px,
             y: py,
             layer,
