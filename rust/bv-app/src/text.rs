@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 Thermetery Technology LLC
 
-//! Text rendering: fontdue rasterises glyphs (cached per style/char/size)
+//! Text rendering: ab_glyph rasterises glyphs (cached per style/char/size)
 //! and they are blended straight into a tiny-skia pixmap. Fonts are read
 //! from the Windows font folder at start-up; nothing is embedded.
 
-use fontdue::{Font, FontSettings, Metrics};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
@@ -26,25 +26,52 @@ const REGULAR: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
 
-fn load(paths: &[&str]) -> Option<Font> {
-    for p in paths {
-        if let Ok(bytes) = std::fs::read(p) {
-            // fontdue keeps every glyph outline in memory; skipping the
-            // substitution tables trims a little more.
-            let settings = FontSettings { load_substitutions: false, ..FontSettings::default() };
-            if let Ok(f) = Font::from_bytes(bytes, settings) {
-                return Some(f);
+// Only the file bytes are kept: ab_glyph reads a glyph's outline when it is
+// first drawn, so thousands of unused characters cost nothing.
+fn load(paths: &[&str]) -> Option<FontVec> {
+    paths.iter().find_map(|p| FontVec::try_from_vec(std::fs::read(p).ok()?).ok())
+}
+
+/// ab_glyph sizes by line height; the UI sizes by em, like CSS.
+fn scale(f: &FontVec, px: f32) -> PxScale {
+    PxScale::from(px * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0))
+}
+
+/// A rasterised glyph. `top` is the y offset of the first row from the
+/// baseline (negative above it).
+#[derive(Clone, Copy)]
+struct Metrics {
+    xmin: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+    advance_width: f32,
+}
+
+fn rasterize(f: &FontVec, c: char, px: f32) -> (Metrics, Vec<u8>) {
+    let sc = scale(f, px);
+    let id = f.glyph_id(c);
+    let mut m = Metrics { xmin: 0, top: 0, width: 0, height: 0, advance_width: f.as_scaled(sc).h_advance(id) };
+    let mut bitmap = Vec::new();
+    if let Some(o) = f.outline_glyph(id.with_scale(sc)) {
+        let b = o.px_bounds();
+        (m.xmin, m.top) = (b.min.x as i32, b.min.y as i32);
+        (m.width, m.height) = (b.width() as usize, b.height() as usize);
+        bitmap = vec![0u8; m.width * m.height];
+        o.draw(|x, y, cov| {
+            if let Some(v) = bitmap.get_mut(y as usize * m.width + x as usize) {
+                *v = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
-        }
+        });
     }
-    None
+    (m, bitmap)
 }
 
 /// One single font (Segoe UI regular) serves every style. "Bold" is made by
 /// drawing the glyph a second time one pixel to the right, so no second font
 /// file ever has to be parsed (each one costs several MB of RAM).
 pub struct Fonts {
-    regular: OnceCell<Option<Font>>,
+    regular: OnceCell<Option<FontVec>>,
     cache: HashMap<(char, u32), (Metrics, Vec<u8>)>,
 }
 
@@ -62,7 +89,7 @@ impl Fonts {
         Fonts { regular: OnceCell::new(), cache: HashMap::new() }
     }
 
-    fn regular(&self) -> Option<&Font> {
+    fn regular(&self) -> Option<&FontVec> {
         self.regular.get_or_init(|| load(REGULAR)).as_ref()
     }
 
@@ -70,13 +97,13 @@ impl Fonts {
         self.regular().is_some()
     }
 
-    fn font(&self, _st: Style) -> Option<&Font> {
+    fn font(&self, _st: Style) -> Option<&FontVec> {
         self.regular()
     }
 
     fn glyph(&mut self, c: char, px: u32) -> Option<&(Metrics, Vec<u8>)> {
         if !self.cache.contains_key(&(c, px)) {
-            let g = self.regular()?.rasterize(c, px as f32);
+            let g = rasterize(self.regular()?, c, px as f32);
             if self.cache.len() > 8192 {
                 self.cache.clear();
             }
@@ -99,8 +126,11 @@ impl Fonts {
 
     /// (ascent, descent) in px; descent is positive.
     pub fn ascent_descent(&self, px: f32, st: Style) -> (f32, f32) {
-        match self.font(st).and_then(|f| f.horizontal_line_metrics(px.round().max(1.0))) {
-            Some(m) => (m.ascent, -m.descent),
+        match self.font(st) {
+            Some(f) => {
+                let s = f.as_scaled(scale(f, px.round().max(1.0)));
+                (s.ascent(), -s.descent())
+            }
             None => (px * 0.9, px * 0.25),
         }
     }
@@ -189,7 +219,7 @@ impl Fonts {
         for c in s.chars() {
             let Some((m, bitmap)) = self.glyph(c, pxi) else { continue };
             let m = *m;
-            let gy0 = baseline - m.ymin as f32 - m.height as f32;
+            let gy0 = baseline + m.top as f32;
             for pass in 0..(if bold { 2 } else { 1 }) {
                 let gx0 = pen + m.xmin as f32 + pass as f32 * off;
                 for row in 0..m.height {
