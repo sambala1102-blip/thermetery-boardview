@@ -93,7 +93,7 @@ fn master_candidates(data: &[u8], start: usize) -> Vec<(usize, usize, String)> {
             break;
         }
         let l = data[i + 9] as usize;
-        if (4..=80).contains(&l) {
+        if (3..=80).contains(&l) {
             if let Some(n) = data.get(i + 10..i + 10 + l).filter(|n| printable(n)) {
                 raw.push((i, l, text(n)));
                 i += 10 + l;
@@ -530,6 +530,35 @@ fn resolve_masters(
         .collect()
 }
 
+// ------------------------------------------------------------ test points
+
+/// Test point records: a Pascal name `TB_TP<n>`, the pad box (two y/x
+/// corners) and its centre, then at +29 the layer number. The top side is
+/// the lowest layer number in use.
+fn scan_test_points(data: &[u8]) -> Vec<(i32, i32, u32)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(o) = find_sub(data, b"TB_TP", at) {
+        at = o + 5;
+        if o == 0 {
+            continue;
+        }
+        let len = data[o - 1] as usize;
+        let e = o + len;
+        if !(6..=16).contains(&len) || e + 57 > data.len() || !data[o + 5..e].iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let v: [i64; 6] = std::array::from_fn(|i| i32_le(data, e + 4 * i) as i64);
+        let layer = u32_le(data, e + 53);
+        // the stored centre must be the middle of the box
+        if (v[0] + v[2] - 2 * v[4]).abs() > 2 || (v[1] + v[3] - 2 * v[5]).abs() > 2 || layer > 64 {
+            continue;
+        }
+        found.push((v[4] as i32, v[5] as i32, layer));
+    }
+    found
+}
+
 // ------------------------------------------------------------ entry
 
 pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
@@ -646,6 +675,13 @@ pub(crate) fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
             pad_pitch: 0.0,
             max_pin_name_len: 0,
         });
+    }
+    let tests = scan_test_points(data);
+    let top = tests.iter().map(|t| t.2).min().unwrap_or(0);
+    for (y, x, layer_no) in tests {
+        let layer = if layer_no == top { Layer::Top } else { Layer::Bottom };
+        let net = pads.get(&(y, x)).and_then(|&id| nets.get(id as usize)).cloned().unwrap_or_default();
+        board.raw_tests.push((x as f64, y as f64, layer, net));
     }
     if placeholders > 0 {
         board.warnings.push(format!(

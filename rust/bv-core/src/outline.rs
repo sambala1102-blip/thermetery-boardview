@@ -4,6 +4,7 @@
 //! Component body outline: port of `src/units.py` (padded_outline_bbox and
 //! friends) plus `CanvasCommon._component_polygon_world`.
 
+use crate::model::{Layer, TestPoint};
 use crate::model::Board;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -221,6 +222,17 @@ fn dominant_neighbour_angle(pts: &[(f64, f64)]) -> Option<f64> {
     if cnt * 2 >= n { Some(a) } else { None }
 }
 
+/// Area of the box around the points in a frame turned by `th` radians.
+fn pin_box_area(pts: &[(f64, f64)], th: f64) -> f64 {
+    let (c, s) = (th.cos(), th.sin());
+    let (mut a, mut b, mut cc, mut d) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in pts {
+        let (u, v) = (x * c + y * s, -x * s + y * c);
+        (a, b, cc, d) = (a.min(u), b.min(v), cc.max(u), d.max(v));
+    }
+    (cc - a) * (d - b)
+}
+
 /// Tilt of a component whose file gives no rotation (.brd and the like): the
 /// angle (radians, within +-45 deg) of the smallest rectangle around the pins,
 /// or None when the part sits square to the axes (or the gain is marginal).
@@ -231,20 +243,12 @@ fn oblique_angle(pts: &[(f64, f64)]) -> Option<f64> {
     // Dominant direction between neighbouring pins (rows of pins show the
     // part's orientation even when a stray pin spoils the bounding box).
     if let Some(dir) = dominant_neighbour_angle(pts) {
-        return if dir.abs() < 2.0f64.to_radians() { None } else { Some(dir) };
+        // Staggered or zig-zag pins also run diagonally while the part sits
+        // square: only tilt when that does not need a clearly bigger box.
+        let tilted = dir.abs() >= 2.0f64.to_radians() && pin_box_area(pts, dir) <= 0.9 * pin_box_area(pts, 0.0);
+        return tilted.then_some(dir);
     }
-    let area_at = |th: f64| -> f64 {
-        let (c, s) = (th.cos(), th.sin());
-        let (mut a, mut b, mut cc, mut d) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for &(x, y) in pts {
-            let (u, v) = (x * c + y * s, -x * s + y * c);
-            a = a.min(u);
-            cc = cc.max(u);
-            b = b.min(v);
-            d = d.max(v);
-        }
-        (cc - a) * (d - b)
-    };
+    let area_at = |th: f64| pin_box_area(pts, th);
     let axis = area_at(0.0);
     let hull = convex_hull(pts);
     let n = hull.len();
@@ -313,6 +317,45 @@ impl Board {
         for c in &mut self.components {
             share(&mut c.device);
             share(&mut c.shape);
+        }
+    }
+
+    /// Keep the probe points that lie outside every component frame on their
+    /// side, one per position.
+    fn place_test_points(&mut self) {
+        // (layer, frame box, frame corners)
+        let frames: Vec<(Layer, [f64; 4], [[f64; 2]; 4])> = self
+            .components
+            .iter()
+            .filter_map(|c| {
+                let q = c.poly?;
+                let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                for [x, y] in q {
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                }
+                Some((c.layer, b, q))
+            })
+            .collect();
+        let inside = |x: f64, y: f64, q: &[[f64; 2]; 4]| {
+            let side = |i: usize| {
+                let (a, b) = (q[i], q[(i + 1) % 4]);
+                (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+            };
+            (0..4).all(|i| side(i) >= 0.0) || (0..4).all(|i| side(i) <= 0.0)
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.test_points.clear();
+        for (x, y, layer, net) in std::mem::take(&mut self.raw_tests) {
+            if !x.is_finite() || !y.is_finite() || !seen.insert((layer == Layer::Top, x.to_bits(), y.to_bits())) {
+                continue;
+            }
+            let covered = frames.iter().any(|(l, b, q)| {
+                *l == layer && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && inside(x, y, q)
+            });
+            if !covered {
+                let net = self.net_index.get(&net).copied().unwrap_or(crate::model::NO_NET);
+                self.test_points.push(TestPoint { x, y, layer, net });
+            }
         }
     }
 
@@ -444,6 +487,7 @@ impl Board {
                 self.net_pins[p.net as usize].push(i as u32);
             }
         }
+        self.place_test_points();
         for ci in 0..self.components.len() {
             let c = &self.components[ci];
             let m = self.pins[c.pin_start as usize..(c.pin_start + c.pin_count) as usize]

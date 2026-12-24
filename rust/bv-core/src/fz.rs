@@ -960,6 +960,7 @@ enum Kind {
     Comp,
     Pin,
     Graphic,
+    Via,
     Other,
 }
 
@@ -985,6 +986,8 @@ impl Schema {
             Kind::Pin
         } else if has("GRAPHIC_DATA_NAME") && has("REFDES") && has("SUBCLASS") {
             Kind::Graphic
+        } else if first == Some("TESTVIA") && has("VIA_X") {
+            Kind::Via
         } else {
             Kind::Other
         };
@@ -1116,6 +1119,7 @@ fn parse_extracta(text: &str) -> (Board, Vec<Option<&'static str>>, Vec<(String,
     let mut pin_recs: Vec<(String, PinRec)> = Vec::new(); // (stripped refdes, rec)
     let mut graphics: HashMap<String, [Vec<(f64, f64)>; 3]> = HashMap::new();
 
+    let mut vias: Vec<(f64, f64, String)> = Vec::new();
     let mut schema: Option<Schema> = None;
     for line in &lines {
         if line.is_empty() {
@@ -1198,6 +1202,14 @@ fn parse_extracta(text: &str) -> (Board, Vec<Option<&'static str>>, Vec<(String,
                     if !pts.is_empty() {
                         graphics.entry(refdes.to_string()).or_default()[cls].extend(pts);
                     }
+                }
+            }
+            Kind::Via => {
+                let x = parse_float(sc.get(&v, "VIA_X").unwrap_or(""));
+                let y = parse_float(sc.get(&v, "VIA_Y").unwrap_or(""));
+                if let (Some(x), Some(y)) = (x, y) {
+                    let net = sc.get(&v, "NET_NAME").unwrap_or("").trim_matches(is_py_ws);
+                    vias.push((x, y, net.to_string()));
                 }
             }
             Kind::Other => {}
@@ -1289,6 +1301,12 @@ fn parse_extracta(text: &str) -> (Board, Vec<Option<&'static str>>, Vec<(String,
 
     // shapes -> Board
     let mut board = Board::default();
+    // test vias go through the board, so they show on both sides
+    for (x, y, net) in vias {
+        for layer in [Layer::Top, Layer::Bottom] {
+            board.raw_tests.push((x * scale, y * scale, layer, net.clone()));
+        }
+    }
     let mut labels: Vec<Option<&'static str>> = Vec::new();
     board.nets = nets;
     for c in &comps {

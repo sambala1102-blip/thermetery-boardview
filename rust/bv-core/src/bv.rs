@@ -112,6 +112,18 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         return Err(format!("{name}: no parts found in Pin table"));
     }
 
+    // ICT nails.
+    if let Ok(t) = mdb.table("Nail") {
+        if let (Ok(cx), Ok(cy), Ok(ctb), Ok(cn)) = (col(&t, "X"), col(&t, "Y"), col(&t, "TB"), col(&t, "NetName")) {
+            for row in &t.rows {
+                let (Some(x), Some(y)) = (num(&row[cx]), num(&row[cy])) else { continue };
+                let layer = if text(&row[ctb]).contains('B') { Layer::Bottom } else { Layer::Top };
+                let (x, y) = ((x * MILS * 1e3).round() / 1e3, (y * MILS * 1e3).round() / 1e3);
+                board.raw_tests.push((x, y, layer, text(&row[cn])));
+            }
+        }
+    }
+
     // Outline: consecutive Layout points of the same group.
     if let Ok(lt) = mdb.table("Layout") {
         let (cx, cy, cg) = (col(&lt, "X"), col(&lt, "Y"), col(&lt, "Group"));

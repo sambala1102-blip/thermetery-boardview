@@ -19,6 +19,10 @@ pub const SELECTED_PIN: u32 = 0xFF3B3B;
 pub const LABEL: u32 = 0x8C8C8C;
 pub const PIN_NAME: u32 = 0xFFFFFF;
 pub const PAD_RING: u32 = 0xD0D0D0;
+/// Stand-alone test points: the old viewer's teal.
+pub const TEST_POINT: u32 = 0x008080;
+/// Drawn radius of a test point on the board, in mm.
+const TEST_POINT_R_MM: f64 = 0.23;
 pub const NET_PIN: u32 = 0xFFF000;
 pub const NET_COMP: u32 = 0xFFE800;
 
@@ -85,6 +89,8 @@ pub struct BoardView {
     pub sel_net: Option<usize>,
     pub hover_enabled: bool,
     pub show_all_pins: bool,
+    /// Stand-alone test points (probe points and parts without a frame).
+    pub show_tests: bool,
     pub w: f64,
     pub h: f64,
     proj: Proj,
@@ -200,6 +206,7 @@ impl BoardView {
             sel_net: None,
             hover_enabled: true,
             show_all_pins: false,
+            show_tests: true,
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -481,6 +488,9 @@ impl BoardView {
         let mut best_d = f64::MAX;
         let ppu = self.ppu();
         for ci in self.overlay_comps() {
+            if self.hidden(ci) {
+                continue;
+            }
             let pitch = self.board.components[ci].pad_pitch;
             if pitch > 0.0 && pitch * ppu < Self::ALL_PINS_MIN_PITCH_PX {
                 continue;
@@ -496,6 +506,28 @@ impl BoardView {
             }
         }
         best
+    }
+
+    /// A part without a frame counts as a test point and goes with them.
+    fn hidden(&self, ci: usize) -> bool {
+        !self.show_tests && self.board.components[ci].poly.is_none() && self.sel_comp != Some(ci)
+    }
+
+    fn test_r(&self) -> f64 {
+        (TEST_POINT_R_MM * self.board.units_per_mm * self.ppu()).max(1.0)
+    }
+
+    /// Add one test point: a ring, or a small dot when too small for one.
+    fn push_test(&self, x: f64, y: f64, r: f64, rings: &mut PathBuilder, dots: &mut PathBuilder) {
+        let (sx, sy) = self.project(x, y);
+        if sx < -r || sx > self.w + r || sy < -r || sy > self.h + r {
+            return;
+        }
+        if r >= PAD_RING_MIN_R {
+            rings.push_circle(sx as f32, sy as f32, r as f32);
+        } else {
+            dots.push_circle(sx as f32, sy as f32, r as f32);
+        }
     }
 
     // ------------------------------------------------------------ polygons
@@ -791,18 +823,22 @@ impl BoardView {
         let mut corners: Vec<(f32, f32)> = Vec::new();
         let mut labels: Vec<(usize, f32, f32, f64, f32)> = Vec::new();
         let sel = self.sel_comp;
+        let test_r = self.test_r();
+        let mut test_rings = PathBuilder::new();
+        let mut test_dots = PathBuilder::new();
+        if self.show_tests {
+            for t in self.board.test_points.iter().filter(|t| t.layer == layer) {
+                self.push_test(t.x, t.y, test_r, &mut test_rings, &mut test_dots);
+            }
+        }
         for (i, c) in self.board.components.iter().enumerate() {
             if c.layer != layer || Some(i) == sel {
                 continue;
             }
             match self.poly_screen(i) {
                 None => {
-                    if self.show_all_pins && c.pin_count > 0 {
-                        continue; // drawn by the pads pass
-                    }
-                    let (sx, sy) = self.project(c.x, c.y);
-                    if sx >= -10.0 && sx <= w + 10.0 && sy >= -10.0 && sy <= h + 10.0 {
-                        dots.push_circle(sx as f32, sy as f32, dot_r);
+                    if self.show_tests {
+                        self.push_test(c.x, c.y, test_r, &mut test_rings, &mut test_dots);
                     }
                 }
                 Some(poly) => {
@@ -848,6 +884,12 @@ impl BoardView {
         if let Some(p) = dots.finish() {
             gfx::fill_path(pm, &p, OUTLINE, true);
         }
+        if let Some(p) = test_rings.finish() {
+            gfx::stroke_path(pm, &p, 1.0, TEST_POINT, true);
+        }
+        if let Some(p) = test_dots.finish() {
+            gfx::fill_path(pm, &p, TEST_POINT, true);
+        }
         for (i, cx, cy, size, ang) in &labels {
             let name = self.board.components[*i].refdes.clone();
             fonts.draw_centered_angle(pm, &name, *cx, *cy, *size as f32, LABEL, Style::Bold, *ang);
@@ -857,7 +899,7 @@ impl BoardView {
         if self.show_all_pins {
             let mut rings = PathBuilder::new();
             for ci in self.overlay_comps() {
-                if Some(ci) != sel {
+                if Some(ci) != sel && self.board.components[ci].poly.is_some() {
                     self.draw_pins(pm, fonts, ci, w, h, &mut rings);
                 }
             }
@@ -946,6 +988,19 @@ impl BoardView {
                 continue;
             }
             dots.push_circle(sx as f32, sy as f32, r as f32);
+        }
+        // test points on the net light up like its pins
+        if self.show_tests {
+            let r = (3.0f64).max(self.test_r());
+            for t in &self.board.test_points {
+                if t.layer != self.layer || t.net as usize != net {
+                    continue;
+                }
+                let (sx, sy) = self.project(t.x, t.y);
+                if sx >= -r && sx <= w + r && sy >= -r && sy <= h + r {
+                    dots.push_circle(sx as f32, sy as f32, r as f32);
+                }
+            }
         }
         if let Some(p) = dots.finish() {
             gfx::fill_path(pm, &p, NET_PIN, true);

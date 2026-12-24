@@ -406,6 +406,8 @@ fn add_via_nails(
             toks.remove(0);
         }
         if toks.first() != Some(&"VIA") {
+            // a nail on a component pin: shown only if it lies outside the part
+            board.raw_tests.push((x * scale, y * scale, layer, net));
             continue;
         }
         let net = intern(board, &net);

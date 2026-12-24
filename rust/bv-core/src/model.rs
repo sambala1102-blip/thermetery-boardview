@@ -66,10 +66,26 @@ pub struct Pin {
     pub comp: u32,
 }
 
+/// A stand-alone probe point: a test via or ICT nail that is not part of any
+/// component.
+#[derive(Clone, Copy, Debug)]
+pub struct TestPoint {
+    pub x: f64,
+    pub y: f64,
+    pub layer: Layer,
+    /// Index into `Board::nets`, or `NO_NET`.
+    pub net: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     pub components: Vec<Component>,
     pub pins: Vec<Pin>,
+    /// Probe points outside every component, filled by `finalize`.
+    pub test_points: Vec<TestPoint>,
+    /// Probe points as read from the file (x, y, layer, net name); `finalize`
+    /// turns them into `test_points` and empties this.
+    pub(crate) raw_tests: Vec<(f64, f64, Layer, String)>,
     pub nets: Vec<String>,
     /// Outline segments: x1, y1, x2, y2.
     pub outline: Vec<[f64; 4]>,

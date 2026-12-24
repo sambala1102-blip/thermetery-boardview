@@ -354,6 +354,19 @@ fn parse_brd2(text: &str) -> Board {
         }
     }
 
+    // ---- NAILS: probe, x, y, net id, side
+    let mut tests: Vec<(f64, f64, Layer, String)> = Vec::new();
+    for line in sections.get("NAILS").unwrap_or(&empty) {
+        let t = split_ws(line);
+        if t.len() < 5 {
+            continue;
+        }
+        if let (Some(x), Some(y), Some(net), Some(side)) = (pyfloat(t[1]), pyfloat(t[2]), pyint(t[3]), pyint(t[4])) {
+            let layer = if side == 2 { Layer::Bottom } else { Layer::Top };
+            tests.push((x, y, layer, nets_by_id.get(&net).cloned().unwrap_or_default()));
+        }
+    }
+
     let start_conv = detect_start_convention(&parts, &pins_all);
     let board_wh = find_brdout(text);
 
@@ -405,7 +418,9 @@ fn parse_brd2(text: &str) -> Board {
             &nets,
         );
     }
-    b.finish()
+    let mut board = b.finish();
+    board.raw_tests = tests;
+    board
 }
 
 fn repair_mirrored_pins(

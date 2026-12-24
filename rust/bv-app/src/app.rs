@@ -66,6 +66,7 @@ enum Act {
     Reset,
     Tooltip,
     Pads,
+    Tests,
     Top,
     Bottom,
     InfoTab(u8),
@@ -241,6 +242,7 @@ struct BoardTab {
     panels_key: (Option<usize>, Option<usize>, Option<usize>),
     scroll: [f32; 2],
     pads: bool,
+    tests: bool,
     drag: Option<Drag>,
     hover: Option<(usize, usize)>,
     mouse: (f64, f64),
@@ -412,6 +414,7 @@ impl BoardTab {
             panels_key: (None, None, None),
             scroll: [0.0, 0.0],
             pads: true,
+            tests: true,
             drag: None,
             hover: None,
             mouse: (0.0, 0.0),
@@ -1105,7 +1108,7 @@ impl App {
             (
                 b.comp.clone(),
                 b.net.clone(),
-                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom),
+                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests),
             )
         };
         let mut x = 8.0 * s;
@@ -1127,13 +1130,14 @@ impl App {
 
         // right group, laid out right-to-left so it hugs the window edge
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
-        let labels: [(String, bool, Act); 8] = [
+        let labels: [(String, bool, Act); 9] = [
             (format!("Mirror: {}", onoff(flags.0)), flags.0, Act::Mirror),
             ("Rotate L".to_string(), false, Act::RotL),
             ("Rotate R".to_string(), false, Act::RotR),
             ("Reset view".to_string(), false, Act::Reset),
             (format!("Tooltip: {}", onoff(flags.1)), flags.1, Act::Tooltip),
             (format!("Pads: {}", onoff(flags.2)), flags.2, Act::Pads),
+            (format!("Test: {}", onoff(flags.5)), flags.5, Act::Tests),
             ("TOP".to_string(), flags.3, Act::Top),
             ("BOTTOM".to_string(), flags.4, Act::Bottom),
         ];
@@ -1883,6 +1887,7 @@ impl App {
             Act::Reset => self.on_board(|b| b.view.reset_view()),
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             Act::Pads => self.on_board(toggle_pads),
+            Act::Tests => self.on_board(toggle_tests),
             Act::Top => self.on_board(|b| b.view.set_layer(Layer::Top)),
             Act::Bottom => self.on_board(|b| b.view.set_layer(Layer::Bottom)),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
@@ -2299,6 +2304,11 @@ impl App {
     pub fn dropped(&mut self, p: PathBuf) {
         self.open_path(p);
     }
+}
+
+fn toggle_tests(b: &mut BoardTab) {
+    b.tests = !b.tests;
+    b.view.show_tests = b.tests;
 }
 
 fn toggle_pads(b: &mut BoardTab) {
