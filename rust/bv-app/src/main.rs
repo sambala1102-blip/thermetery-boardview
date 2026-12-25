@@ -56,7 +56,7 @@ impl Shell {
         // SAFETY: a u32 slice is valid as four times as many bytes.
         let bytes = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), words.len() * 4) };
         let Some(mut pm) = PixmapMut::from_bytes(bytes, size.width, size.height) else { return };
-        app.draw(&mut pm);
+        app.draw_guarded(&mut pm);
         for px in words.iter_mut() {
             let [r, g, b, _] = px.to_ne_bytes();
             *px = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
@@ -66,6 +66,16 @@ impl Shell {
         if t != self.last_title {
             g.window.set_title(&t);
             self.last_title = t;
+        }
+    }
+
+    /// Pointer moved: repaint only if that changes what is on screen.
+    fn pointer(&mut self, x: f64, y: f64) {
+        let Some(a) = self.app.as_mut() else { return };
+        let mut changed = true;
+        a.guard(|a| changed = a.mouse_move(x, y));
+        if changed {
+            self.request_redraw();
         }
     }
 
@@ -88,6 +98,13 @@ impl ApplicationHandler for Shell {
             el.exit();
             return;
         };
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) {
+                app::set_owner_window(h.hwnd.get());
+            }
+        }
         let window = Rc::new(window);
         let Ok(context) = softbuffer::Context::new(window.clone()) else {
             el.exit();
@@ -101,7 +118,7 @@ impl ApplicationHandler for Shell {
         let mut app = App::new(None);
         app.resize(size.width, size.height, window.scale_factor());
         if let Some(p) = self.initial.take() {
-            app.open_path(p);
+            app.guard(|a| a.open_path(p));
         }
         self.app = Some(app);
         self.gfx = Some(Gfx { window, surface });
@@ -116,22 +133,16 @@ impl ApplicationHandler for Shell {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::DroppedFile(p) => {
                 if let Some(a) = self.app.as_mut() {
-                    a.dropped(p);
+                    a.guard(|a| a.dropped(p));
                 }
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if let Some(a) = self.app.as_mut() {
-                    a.mouse_move(position.x, position.y);
-                }
-                self.request_redraw();
+                self.pointer(position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
-                if let Some(a) = self.app.as_mut() {
-                    a.mouse_move(-1.0, -1.0);
-                }
-                self.request_redraw();
+                self.pointer(-1.0, -1.0);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
@@ -141,14 +152,14 @@ impl ApplicationHandler for Shell {
                 };
                 let (x, y) = self.cursor;
                 if let Some(a) = self.app.as_mut() {
-                    match state {
+                    a.guard(|a| match state {
                         ElementState::Pressed => a.mouse_down(x, y, b),
                         ElementState::Released => {
                             if b == 0 {
                                 a.mouse_up(x, y)
                             }
                         }
-                    }
+                    });
                 }
                 self.request_redraw();
             }
@@ -160,7 +171,7 @@ impl ApplicationHandler for Shell {
                 let (x, y) = self.cursor;
                 if notches != 0.0 {
                     if let Some(a) = self.app.as_mut() {
-                        a.wheel(x, y, notches);
+                        a.guard(|a| a.wheel(x, y, notches));
                     }
                     self.request_redraw();
                 }
@@ -199,9 +210,9 @@ impl ApplicationHandler for Shell {
                 }
                 if let Some(a) = self.app.as_mut() {
                     if matches!(&event.logical_key, Key::Named(NamedKey::F4)) && ctrl {
-                        a.key(None, "w", true, false);
+                        a.guard(|a| a.key(None, "w", true, false));
                     } else {
-                        a.key(named, &text, ctrl, shift);
+                        a.guard(|a| a.key(named, &text, ctrl, shift));
                     }
                     if a.quit {
                         el.exit();
@@ -215,6 +226,7 @@ impl ApplicationHandler for Shell {
 }
 
 fn main() {
+    app::install_panic_hook();
     let initial = std::env::args_os().nth(1).map(PathBuf::from);
     let Ok(event_loop) = EventLoop::new() else { return };
     event_loop.set_control_flow(ControlFlow::Wait);

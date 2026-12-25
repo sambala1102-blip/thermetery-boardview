@@ -70,7 +70,7 @@ pub fn pin_pitch(pts: &[(f64, f64)]) -> Option<f64> {
     if nearest.is_empty() {
         return None;
     }
-    nearest.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    nearest.sort_by(f64::total_cmp);
     Some(nearest[nearest.len() / 2].sqrt())
 }
 
@@ -151,7 +151,7 @@ pub fn pin_min_distance(pts: &[(f64, f64)], pitch: f64) -> Option<f64> {
 /// Convex hull (Andrew monotone chain) of `pts`, counter-clockwise.
 fn convex_hull(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut p: Vec<(f64, f64)> = pts.to_vec();
-    p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    p.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     p.dedup();
     if p.len() < 3 {
         return p;
@@ -359,7 +359,37 @@ impl Board {
         }
     }
 
+    /// A damaged file can hold "nan", "inf" or absurdly large coordinates,
+    /// which would upset the geometry later on: read them as 0.
+    fn drop_wild_numbers(&mut self) {
+        fn fix(v: &mut f64) {
+            if !(v.abs() <= 1e12) {
+                *v = 0.0;
+            }
+        }
+        for c in &mut self.components {
+            fix(&mut c.x);
+            fix(&mut c.y);
+            fix(&mut c.rot);
+            if let Some(b) = &mut c.local_bbox {
+                b.iter_mut().for_each(fix);
+            }
+        }
+        for p in &mut self.pins {
+            fix(&mut p.x);
+            fix(&mut p.y);
+        }
+        for s in &mut self.outline {
+            s.iter_mut().for_each(fix);
+        }
+        for t in &mut self.raw_tests {
+            fix(&mut t.0);
+            fix(&mut t.1);
+        }
+    }
+
     pub fn finalize(&mut self) {
+        self.drop_wild_numbers();
         self.share_strings();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for c in &self.components {

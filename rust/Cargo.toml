@@ -6,5 +6,6 @@ members = ["bv-core", "bv-app"]
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+# unwind, so an internal error can be caught and shown instead of closing the app
+panic = "unwind"
 strip = true

@@ -245,6 +245,7 @@ struct BoardTab {
     tests: bool,
     drag: Option<Drag>,
     hover: Option<(usize, usize)>,
+    tip_shown: bool, // the last frame had a tooltip
     mouse: (f64, f64),
     last_canvas: (f32, f32, f32, f32),
 }
@@ -285,6 +286,8 @@ pub struct App {
     tab_rects: Vec<(f32, f32)>,     // x, width of every tab as last drawn
     tab_scroll: f32,                // how far the scrolling tabs are shifted left
     tab_seen: (usize, usize),       // (current tab, tab count) the strip was last fitted to
+    /// Areas of the last frame whose look depends on the pointer being inside.
+    hot: std::cell::RefCell<Vec<[f32; 4]>>,
     ctx_menu: Option<(u8, f32, f32)>, // right-click menu of an entry box: which, x, y
     tab_drag: Option<(usize, f32, f32, bool)>, // tab index, grab offset in the tab, press x, moved
 }
@@ -414,9 +417,10 @@ impl BoardTab {
             panels_key: (None, None, None),
             scroll: [0.0, 0.0],
             pads: true,
-            tests: true,
+            tests: false,
             drag: None,
             hover: None,
+            tip_shown: false,
             mouse: (0.0, 0.0),
             last_canvas: (0.0, 0.0, 1.0, 1.0),
         }
@@ -482,17 +486,14 @@ impl BoardTab {
         let is_cad = self.path.extension().map_or(false, |e| e.eq_ignore_ascii_case("cad"));
         self.comp_shape = if is_cad && !c.device.is_empty() { String::new() } else { c.shape.to_string() };
         let pins = b.comp_pins(c);
-        let mut rows: Vec<CompRow> = Vec::new();
-        for (k, p) in pins.iter().enumerate() {
-            if p.net != NO_NET {
-                rows.push(CompRow { pin: p.name.clone(), net: b.nets[p.net as usize].clone(), pin_idx: c.pin_start as usize + k });
-            }
-        }
-        if rows.is_empty() {
-            for (k, p) in pins.iter().enumerate() {
-                rows.push(CompRow { pin: p.name.clone(), net: "\u{2014}".to_string(), pin_idx: c.pin_start as usize + k });
-            }
-        }
+        let rows: Vec<CompRow> = pins
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let net = if p.net == NO_NET { "NC".to_string() } else { b.nets[p.net as usize].clone() };
+                CompRow { pin: p.name.clone(), net, pin_idx: c.pin_start as usize + k }
+            })
+            .collect();
         self.comp_rows = rows;
         self.sort_comp();
     }
@@ -635,6 +636,7 @@ impl App {
             tab_rects: Vec::new(),
             tab_scroll: 0.0,
             tab_seen: (usize::MAX, 0),
+            hot: Default::default(),
             ctx_menu: None,
             tab_drag: None,
         };
@@ -722,6 +724,7 @@ impl App {
             return;
         }
         self.tabs.remove(i);
+        self.tab_drag = None; // its index is stale now
         self.popup = None;
         self.focus = None;
         let n = self.tabs.len();
@@ -758,7 +761,15 @@ impl App {
     pub fn draw(&mut self, pm: &mut PixmapMut) {
         pm.fill(tiny_skia::Color::from_rgba8(0xF0, 0xF0, 0xF0, 255));
         self.hits.clear();
+        self.hot.borrow_mut().clear();
         self.thumbs = [None; 3];
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if let Tab::Board(b) = t {
+                if i != self.cur {
+                    (b.drag, b.hover, b.mouse) = (None, None, (-1.0, -1.0));
+                }
+            }
+        }
         self.draw_tabbar(pm);
         let top = self.u(TAB_H);
         let kind = match self.tabs.get(self.cur) {
@@ -773,6 +784,46 @@ impl App {
         }
         self.draw_popup(pm);
         self.draw_ctx_menu(pm);
+    }
+
+    /// Run `f`; an internal error (panic) inside it is shown in the app
+    /// instead of closing it.
+    pub fn guard(&mut self, f: impl FnOnce(&mut App)) -> bool {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(()) => true,
+            Err(_) => {
+                self.recover();
+                false
+            }
+        }
+    }
+
+    /// `draw` under the same protection. A board that cannot be drawn at all
+    /// is closed so that the other tabs stay usable.
+    pub fn draw_guarded(&mut self, pm: &mut PixmapMut) {
+        if self.guard(|a| a.draw(pm)) || self.guard(|a| a.draw(pm)) {
+            return;
+        }
+        self.close_tab(self.cur);
+        self.guard(|a| a.draw(pm));
+    }
+
+    /// Drop everything half-done and tell the user what happened.
+    fn recover(&mut self) {
+        self.popup = None;
+        self.ctx_menu = None;
+        self.focus = None;
+        self.thumb = None;
+        self.sash_drag = None;
+        self.row_drag = None;
+        self.tab_drag = None;
+        self.cur = self.cur.min(self.tabs.len().saturating_sub(1));
+        if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
+            b.drag = None;
+            b.hover = None;
+        }
+        let what = LAST_PANIC.lock().map(|m| m.clone()).unwrap_or_default();
+        self.notice = format!("{INTERNAL_ERROR} (please send a screenshot): {what}");
     }
 
     /// Copy / Paste menu opened by right-clicking the Component or Net box.
@@ -836,7 +887,8 @@ impl App {
     }
 
     fn hovered(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
-        self.mouse.0 >= x && self.mouse.0 < x + w && self.mouse.1 >= y && self.mouse.1 < y + h
+        self.hot.borrow_mut().push([x, y, w, h]);
+        inside_rect(self.mouse, [x, y, w, h])
     }
 
     /// One tab, drawn at `x`. Its hit areas are clipped to [clip.0, clip.1].
@@ -1022,7 +1074,7 @@ impl App {
             let _ = w;
         }
         let target = target.min(self.tabs.len() - 1);
-        if target == idx {
+        if target == idx || idx >= self.tabs.len() {
             return;
         }
         let t = self.tabs.remove(idx);
@@ -1178,10 +1230,15 @@ impl App {
             if let Some(mut cpm) = PixmapMut::from_bytes(&mut pm.data_mut()[start..end], full_w, rows) {
                 b.view.draw(&mut cpm, &mut self.fonts);
                 // tooltip
+                b.tip_shown = false;
                 if b.view.hover_enabled && b.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
-                    if let Some((ci, pi)) = b.hover {
-                        let (hdr, lines) = b.view.tooltip_text(ci, pi);
+                    let tip = match b.hover {
+                        Some((ci, pi)) => Some(b.view.tooltip_text(ci, pi)),
+                        None => b.view.test_hit(b.mouse.0, b.mouse.1).map(|h| b.view.test_tooltip(h)),
+                    };
+                    if let Some((hdr, lines)) = tip {
                         draw_tooltip(&mut cpm, &mut self.fonts, &hdr, &lines, b.mouse.0 as f32, b.mouse.1 as f32, s, cw as f32);
+                        b.tip_shown = true;
                     }
                 }
                 // clear what the board pass painted right of the canvas
@@ -1332,7 +1389,7 @@ impl App {
             let row = if idx < n { self.tab_cells(panel, idx) } else { None };
             let selr = matches!(&row, Some((_, pi)) if Some(*pi) == sel_pin);
             let inr = matches!(range, Some((a, b)) if idx >= a && idx <= b) && row.is_some();
-            let hov = row.is_some() && self.mouse.0 >= x && self.mouse.0 < right_edge && self.mouse.1 >= y0 && self.mouse.1 < y1;
+            let hov = row.is_some() && self.hovered(x, y0, right_edge - x, y1 - y0);
             let bg = if inr {
                 0xB3D7FF
             } else if selr {
@@ -1562,7 +1619,10 @@ impl App {
             if ry + rh < y + 1.0 || ry > y + h - 1.0 {
                 continue;
             }
-            let hov = self.mouse.0 >= x && self.mouse.0 < x + w - sw && self.mouse.1 >= ry.max(y + 1.0) && self.mouse.1 < (ry + rh).min(y + h - 1.0);
+            let (top, bottom) = (ry.max(y + 1.0), (ry + rh).min(y + h - 1.0));
+            let area = [x, top, w - sw, bottom - top];
+            self.hot.borrow_mut().push(area);
+            let hov = inside_rect(self.mouse, area);
             let sel = p.sel == Some(idx);
             if sel {
                 gfx::fill_rect(pm, x + 1.0, ry, w - 2.0 - sw, rh, 0x0078D7);
@@ -1680,8 +1740,12 @@ impl App {
 
     // ------------------------------------------------------------ input
 
-    pub fn mouse_move(&mut self, x: f64, y: f64) {
+    /// Returns true when the screen needs repainting.
+    pub fn mouse_move(&mut self, x: f64, y: f64) -> bool {
+        let old = self.mouse;
         self.mouse = (x as f32, y as f32);
+        // something lights up or goes dark
+        let mut changed = self.hot.borrow().iter().any(|&r| inside_rect(old, r) != inside_rect(self.mouse, r));
         // scrollbar thumb drag
         if let Some((id, grab)) = self.thumb {
             if let Some(t) = self.thumbs.get(id as usize).copied().flatten() {
@@ -1689,20 +1753,21 @@ impl App {
                 let frac = ((self.mouse.1 - grab - track_y) / (track_h - th).max(1.0)).clamp(0.0, 1.0);
                 self.set_scroll(id, frac * max_scroll);
             }
-            return;
+            return true;
         }
         if let Some((sx, pw0)) = self.sash_drag {
             let dx = (sx - x) / self.s;
             self.panel_w = pw0 + dx;
-            return;
+            return true;
         }
         if let Some((idx, grab, sx, moved)) = self.tab_drag {
             if !moved && (self.mouse.0 - sx).abs() > 5.0 * self.s as f32 {
                 self.tab_drag = Some((idx, grab, sx, true));
             }
             let fx = self.mouse.0;
+            let dragged = matches!(self.tab_drag, Some((_, _, _, true)));
             self.drag_tab_to(fx);
-            return;
+            return changed || dragged;
         }
         if let Some(panel) = self.row_drag {
             let row = match self.hit_at(self.mouse.0, self.mouse.1) {
@@ -1714,12 +1779,13 @@ impl App {
                 if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
                     if let Some((p, a, _)) = b.sel_rows {
                         if p == panel {
+                            changed |= b.sel_rows != Some((p, a, i));
                             b.sel_rows = Some((p, a, i));
                         }
                     }
                 }
             }
-            return;
+            return changed;
         }
         let s = self.s;
         if let Some(Tab::Board(b)) = self.tabs.get_mut(self.cur) {
@@ -1736,6 +1802,7 @@ impl App {
                 if d.moved {
                     b.view.pan_x = d.pan_x + dx;
                     b.view.pan_y = d.pan_y + dy;
+                    changed = true;
                 }
                 b.hover = None;
             } else if in_canvas {
@@ -1743,7 +1810,14 @@ impl App {
             } else {
                 b.hover = None;
             }
+            // a tooltip follows the pointer, appears or disappears
+            if b.view.hover_enabled && b.drag.is_none() {
+                changed |= b.tip_shown || b.hover.is_some() || (in_canvas && b.view.test_hit(lx, ly).is_some());
+            } else {
+                changed |= b.tip_shown;
+            }
         }
+        changed
     }
 
     fn set_scroll(&mut self, id: u8, v: f32) {
@@ -2069,6 +2143,9 @@ impl App {
     /// Keyboard. `text` is the typed text (empty for non-printing keys).
     pub fn key(&mut self, named: Option<NamedK>, text: &str, ctrl: bool, shift: bool) {
         self.ctx_menu = None;
+        if named == Some(NamedK::Escape) && self.notice.starts_with(INTERNAL_ERROR) {
+            self.notice.clear();
+        }
         // ---- app-wide shortcuts ----
         if ctrl {
             match named {
@@ -2306,6 +2383,10 @@ impl App {
     }
 }
 
+fn inside_rect(p: (f32, f32), r: [f32; 4]) -> bool {
+    p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]
+}
+
 fn toggle_tests(b: &mut BoardTab) {
     b.tests = !b.tests;
     b.view.show_tests = b.tests;
@@ -2347,6 +2428,28 @@ fn draw_tooltip(pm: &mut PixmapMut, fonts: &mut Fonts, header: &str, lines: &[St
             text_mid(fonts, pm, l, x + pad, cy, px, 0x000000, Style::Regular);
         }
     }
+}
+
+const INTERNAL_ERROR: &str = "Internal error";
+
+/// Message and source position of the latest panic (there is no console).
+static LAST_PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string().replace(['\r', '\n'], " ");
+        if let Ok(mut m) = LAST_PANIC.lock() {
+            *m = text;
+        }
+    }));
+}
+
+/// The main window, so that the "Open" dialog stays in front of it.
+static OWNER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub fn set_owner_window(hwnd: isize) {
+    OWNER_WINDOW.store(hwnd, std::sync::atomic::Ordering::Relaxed);
 }
 
 // ---- native "Open" dialog (no extra crate) --------------------------------
@@ -2406,6 +2509,7 @@ fn pick_file() -> Option<PathBuf> {
     let mut file = vec![0u16; 4096];
     let mut ofn: OpenFileNameW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OpenFileNameW>() as u32;
+    ofn.hwndOwner = OWNER_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
     ofn.lpstrFilter = filter.as_ptr();
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file.as_mut_ptr();

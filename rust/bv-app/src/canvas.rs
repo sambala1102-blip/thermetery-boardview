@@ -8,7 +8,7 @@
 
 use crate::gfx;
 use crate::text::{Fonts, Style};
-use bv_core::{Board, Layer, NO_NET};
+use bv_core::{Board, Component, Layer, NO_NET};
 use tiny_skia::{Path, PathBuilder, PixmapMut};
 
 // ---- palette (board_canvas.py THEME_*) ---------------------------------
@@ -35,6 +35,16 @@ const CLICK_RADIUS_PX: f64 = 18.0;
 const PIN_CLICK_RADIUS_PX: f64 = 10.0;
 const NEAR_MISS_PX: f64 = 6.0;
 const PAD_PITCH_FRAC_ALL: f64 = 0.30;
+/// Largest pad ring on the board, in mm: parts with few, far apart pins would
+/// otherwise get huge circles.
+const PAD_MAX_R_MM: f64 = 0.25;
+/// A part with at most this many pins that has at least this many other parts
+/// inside its frame (a mounting-hole pattern) gets a small name.
+const HOLE_FRAME_MAX_PINS: u32 = 4;
+const HOLE_FRAME_MIN_INSIDE: usize = 5;
+const HOLE_FRAME_LABEL: f64 = 0.35;
+/// Smaller frames are not looked at (keeps the per-frame work tiny).
+const HOLE_FRAME_MIN_SIDE_MM: f64 = 5.0;
 const PAD_RING_MIN_R: f64 = 2.0;
 const PAD_NAME_MIN_R: f64 = 7.0;
 const DOT_RADIUS: f64 = 1.4;
@@ -74,6 +84,13 @@ struct Proj {
     base_oy: f64,
     cx_s: f64,
     cy_s: f64,
+}
+
+/// A stand-alone dot under the pointer.
+#[derive(Clone, Copy)]
+pub enum TestHit {
+    Point(usize),
+    Part(usize),
 }
 
 pub struct BoardView {
@@ -206,7 +223,7 @@ impl BoardView {
             sel_net: None,
             hover_enabled: true,
             show_all_pins: false,
-            show_tests: true,
+            show_tests: false,
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -554,10 +571,34 @@ impl BoardView {
         Some(Frame { o: q[0], u: (e1.0 / lu, e1.1 / lu), v: (e2.0 / lv, e2.1 / lv), lu, lv })
     }
 
+    /// Pad pitch of `ci` as used for drawing its pads.
+    fn pad_pitch_of(&self, ci: usize) -> f64 {
+        let cap = PAD_MAX_R_MM * self.board.units_per_mm / PAD_PITCH_FRAC_ALL;
+        self.board.components[ci].pad_pitch.min(cap)
+    }
+
+    /// Does the frame of `ci` surround many other parts of its side?
+    fn is_hole_frame(&self, ci: usize) -> bool {
+        let c = &self.board.components[ci];
+        if c.pin_count > HOLE_FRAME_MAX_PINS {
+            return false;
+        }
+        let Some(poly) = &c.poly else { return false };
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &[x, y] in poly {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        if (x1 - x0).min(y1 - y0) < HOLE_FRAME_MIN_SIDE_MM * self.board.units_per_mm {
+            return false;
+        }
+        let inside = |o: &Component| o.layer == c.layer && o.x > x0 && o.x < x1 && o.y > y0 && o.y < y1;
+        // `ci` itself is one of them
+        self.board.components.iter().filter(|o| inside(o)).take(HOLE_FRAME_MIN_INSIDE + 1).count() > HOLE_FRAME_MIN_INSIDE
+    }
+
     /// Ring radius in px for the pads of component `ci`.
     fn ring_r(&self, ci: usize) -> f64 {
-        let c = &self.board.components[ci];
-        pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL)
+        pad_radius_px(self.pad_pitch_of(ci), self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL)
     }
 
     /// Where a pin is drawn and hit-tested: its real position, moved inwards
@@ -589,8 +630,7 @@ impl BoardView {
     // ------------------------------------------------------------ hit tests
 
     fn pin_reach_px(&self, ci: usize) -> f64 {
-        let c = &self.board.components[ci];
-        let pad = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
+        let pad = pad_radius_px(self.pad_pitch_of(ci), self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
         // the whole ring (plus a little slack) counts as the pin
         PIN_CLICK_RADIUS_PX.max(pad * 1.15 + 1.0)
     }
@@ -771,6 +811,55 @@ impl BoardView {
         Some((ci, pi))
     }
 
+    /// Test point (or part without a frame) under the pointer.
+    pub fn test_hit(&self, cx: f64, cy: f64) -> Option<TestHit> {
+        if !self.show_tests || cx < 0.0 || cy < 0.0 || cx >= self.w || cy >= self.h {
+            return None;
+        }
+        let mut best = None;
+        let mut best_d = self.test_r().max(4.0);
+        let mut near = |x: f64, y: f64, hit: TestHit| {
+            let (sx, sy) = self.project(x, y);
+            let d = (sx - cx).hypot(sy - cy);
+            if d <= best_d {
+                best_d = d;
+                best = Some(hit);
+            }
+        };
+        for (i, t) in self.board.test_points.iter().enumerate() {
+            if t.layer == self.layer {
+                near(t.x, t.y, TestHit::Point(i));
+            }
+        }
+        for (i, c) in self.board.components.iter().enumerate() {
+            if c.layer == self.layer && c.poly.is_none() {
+                near(c.x, c.y, TestHit::Part(i));
+            }
+        }
+        best
+    }
+
+    /// Header and lines of the tooltip for `test_hit`: the net name.
+    pub fn test_tooltip(&self, hit: TestHit) -> (String, Vec<String>) {
+        let name = |n: u32| if n == NO_NET { "NC".to_string() } else { self.board.nets[n as usize].clone() };
+        let (header, net) = match hit {
+            TestHit::Point(i) => ("Test point".to_string(), name(self.board.test_points[i].net)),
+            TestHit::Part(ci) => {
+                let c = &self.board.components[ci];
+                let mut nets: Vec<u32> = self.board.comp_pins(c).iter().map(|p| p.net).filter(|&n| n != NO_NET).collect();
+                nets.sort_unstable();
+                nets.dedup();
+                let text = if nets.is_empty() {
+                    "NC".to_string()
+                } else {
+                    nets.iter().take(4).map(|&n| name(n)).collect::<Vec<_>>().join(", ")
+                };
+                (c.refdes.clone(), text)
+            }
+        };
+        (header, vec![format!(" Net: {net}")])
+    }
+
     // ------------------------------------------------------------ net sets
 
     fn net_components(&mut self) -> &Vec<usize> {
@@ -865,7 +954,8 @@ impl BoardView {
                     if pw >= 3.0 || ph >= 3.0 {
                         if pw.max(ph) >= LABEL_MIN_PX / LABEL_H_FRAC {
                             if let Some((lx, ly, size, ang)) = poly_label(&poly, c.refdes.chars().count()) {
-                                labels.push((i, lx, ly, size, ang));
+                                let small = if self.is_hole_frame(i) { HOLE_FRAME_LABEL } else { 1.0 };
+                                labels.push((i, lx, ly, size * small, ang));
                             }
                         }
                     } else {
@@ -941,6 +1031,7 @@ impl BoardView {
                 let (pw, ph) = (x1 - x0, y1 - y0);
                 if pw >= 3.0 || ph >= 3.0 {
                     if let Some((lx, ly, size, ang)) = poly_label(&poly, c.refdes.chars().count()) {
+                        let size = if self.is_hole_frame(ci) { size * HOLE_FRAME_LABEL } else { size };
                         fonts.draw_centered_angle(pm, &c.refdes, lx, ly, size as f32, LABEL, Style::Bold, ang);
                     }
                 }
@@ -980,9 +1071,9 @@ impl BoardView {
             if c.layer != self.layer {
                 continue;
             }
-            let ring = pad_radius_px(c.pad_pitch, ppu, self.pad_floor(), PAD_PITCH_FRAC_ALL);
+            let ring = pad_radius_px(self.pad_pitch_of(p.comp as usize), ppu, self.pad_floor(), PAD_PITCH_FRAC_ALL);
             let (sx, sy) = self.pin_screen(&self.frame_of(p.comp as usize), p.x, p.y, ring);
-            let pad = pad_radius_px(c.pad_pitch, ppu, 0.0, PAD_PITCH_FRAC_ALL);
+            let pad = pad_radius_px(self.pad_pitch_of(p.comp as usize), ppu, 0.0, PAD_PITCH_FRAC_ALL);
             let r = (3.0f64).max(0.85 * pad);
             if sx < -r || sx > w + r || sy < -r || sy > h + r {
                 continue;
@@ -1019,7 +1110,7 @@ impl BoardView {
     /// collected in `rings` and stroked together by the caller.
     fn draw_pins(&self, pm: &mut PixmapMut, fonts: &mut Fonts, ci: usize, w: f64, h: f64, rings: &mut PathBuilder) {
         let c = &self.board.components[ci];
-        let pin_r = pad_radius_px(c.pad_pitch, self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
+        let pin_r = pad_radius_px(self.pad_pitch_of(ci), self.ppu(), self.pad_floor(), PAD_PITCH_FRAC_ALL);
         let ring_on = pin_r >= PAD_RING_MIN_R;
         let name_px = Self::pad_name_px(c.max_pin_name_len, pin_r);
         let frame = self.frame_of(ci);
