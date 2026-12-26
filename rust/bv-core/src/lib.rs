@@ -3,6 +3,7 @@
 
 //! Boardview core: flat model + format parsers. No UI, no dependencies.
 
+pub mod allegro;
 pub mod asc;
 pub mod bdv;
 pub mod brd;
@@ -45,7 +46,11 @@ pub fn load(path: &Path) -> Result<Board, String> {
         }
         "brd" | "brd2" | "gr" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-            brd::parse_bytes(&data, &name)
+            if allegro::is_allegro(&data) {
+                allegro::parse_bytes(&data, &name)
+            } else {
+                brd::parse_bytes(&data, &name)
+            }
         }
         "cad" => {
             let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
