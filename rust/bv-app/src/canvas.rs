@@ -108,11 +108,35 @@ pub struct BoardView {
     pub show_all_pins: bool,
     /// Stand-alone test points (probe points and parts without a frame).
     pub show_tests: bool,
+    /// Straight lines from the picked pin to the rest of its net.
+    pub show_lines: bool,
     pub w: f64,
     pub h: f64,
     proj: Proj,
     /// Net-component cache: (net, layer) -> component indices.
     net_comp_cache: Option<(usize, Layer, Vec<usize>)>,
+}
+
+const LINES_MAX_PINS: usize = 50;
+const DASH_LEN: f64 = 7.0;
+const DASH_STEP: f64 = 13.0;
+const LINE_END_R: f32 = 4.0;
+
+/// Part of the segment a-b inside the w x h window, as two positions 0..1.
+fn clip_segment(a: (f64, f64), b: (f64, f64), w: f64, h: f64) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (start, delta, max) in [(a.0, b.0 - a.0, w), (a.1, b.1 - a.1, h)] {
+        if delta == 0.0 {
+            if start < 0.0 || start > max {
+                return None;
+            }
+        } else {
+            let (u, v) = (-start / delta, (max - start) / delta);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+        }
+    }
+    (t0 < t1).then_some((t0, t1))
 }
 
 fn fit_label_font(len: usize, box_w: f64, box_h: f64, min_px: f64, max_px: f64) -> Option<f64> {
@@ -224,6 +248,7 @@ impl BoardView {
             hover_enabled: true,
             show_all_pins: false,
             show_tests: false,
+            show_lines: false,
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -1008,6 +1033,10 @@ impl BoardView {
         // Net components (yellow outline) and net pins (yellow dots).
         self.draw_net(pm, w, h);
 
+        if self.show_lines {
+            self.draw_net_lines(pm, w, h);
+        }
+
         // Selected component's pads.
         if let Some(ci) = sel {
             if self.board.components[ci].layer == layer {
@@ -1095,6 +1124,81 @@ impl BoardView {
         }
         if let Some(p) = dots.finish() {
             gfx::fill_path(pm, &p, NET_PIN, true);
+        }
+    }
+
+    /// The pin that net lines start from: a picked pin on the highlighted
+    /// net. Ground and very large nets get no lines (a solid mat of them
+    /// would hide the board).
+    pub fn line_origin(&self) -> Option<usize> {
+        let (net, pi) = (self.sel_net?, self.sel_pin?);
+        let pins = &self.board.net_pins[net];
+        let ok = self.board.pins[pi].net as usize == net
+            && pins.len() > 1
+            && pins.len() <= LINES_MAX_PINS
+            && !self.board.nets[net].to_ascii_uppercase().contains("GND");
+        ok.then_some(pi)
+    }
+
+    /// Solid to pins on the side in view, dashed with a ring to the far side.
+    fn draw_net_lines(&self, pm: &mut PixmapMut, w: f64, h: f64) {
+        let Some(from) = self.line_origin() else { return };
+        let net = self.board.pins[from].net as usize;
+        let ppu = self.ppu();
+        let at = |pi: usize| {
+            let p = &self.board.pins[pi];
+            let ci = p.comp as usize;
+            let ring = pad_radius_px(self.pad_pitch_of(ci), ppu, self.pad_floor(), PAD_PITCH_FRAC_ALL);
+            let far = self.board.components[ci].layer != self.layer;
+            (self.pin_screen(&self.frame_of(ci), p.x, p.y, ring), far)
+        };
+        let (a, a_far) = at(from);
+        let mut solid = PathBuilder::new();
+        let mut dashed = PathBuilder::new();
+        let mut ends = PathBuilder::new();
+        let mut line = |b: (f64, f64), far: bool| {
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if len < 1.0 {
+                return;
+            }
+            if far {
+                ends.push_circle(b.0 as f32, b.1 as f32, LINE_END_R);
+            }
+            // Only the part inside the window, so a deep zoom stays cheap.
+            let Some((t0, t1)) = clip_segment(a, b, w, h) else { return };
+            let point = |t: f64| ((a.0 + (b.0 - a.0) * t) as f32, (a.1 + (b.1 - a.1) * t) as f32);
+            let seg = |pb: &mut PathBuilder, s: f64, e: f64| {
+                let (p, q) = (point(s), point(e));
+                pb.move_to(p.0, p.1);
+                pb.line_to(q.0, q.1);
+            };
+            if !far {
+                seg(&mut solid, t0, t1);
+                return;
+            }
+            let mut d = (t0 * len / DASH_STEP).floor() * DASH_STEP;
+            while d < t1 * len {
+                seg(&mut dashed, d / len, ((d + DASH_LEN) / len).min(1.0));
+                d += DASH_STEP;
+            }
+        };
+        for &pi in &self.board.net_pins[net] {
+            if pi as usize != from {
+                let (b, far) = at(pi as usize);
+                line(b, far);
+            }
+        }
+        if self.show_tests {
+            for t in self.board.test_points.iter().filter(|t| t.net as usize == net) {
+                line(self.project(t.x, t.y), t.layer != self.layer);
+            }
+        }
+        // the starting pin itself may be on the far side after a flip
+        if a_far {
+            ends.push_circle(a.0 as f32, a.1 as f32, LINE_END_R);
+        }
+        for path in [solid.finish(), dashed.finish(), ends.finish()].into_iter().flatten() {
+            gfx::stroke_path(pm, &path, 1.0, NET_PIN, true);
         }
     }
 

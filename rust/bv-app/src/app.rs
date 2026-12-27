@@ -67,6 +67,7 @@ enum Act {
     Tooltip,
     Pads,
     Tests,
+    Lines,
     Top,
     Bottom,
     InfoTab(u8),
@@ -1104,6 +1105,17 @@ impl App {
         w
     }
 
+    /// A greyed button that does nothing when clicked.
+    fn disabled_button(&mut self, pm: &mut PixmapMut, label: &str, x: f32, y: f32, h: f32) -> f32 {
+        let px = 12.0 * self.s as f32;
+        let tw = self.fonts.width(label, px, Style::Regular);
+        let w = tw + 20.0 * self.s as f32;
+        gfx::fill_rect(pm, x, y, w, h, FACE);
+        gfx::stroke_rect(pm, x + 0.5, y + 0.5, w - 1.0, h - 1.0, BTN_BORDER);
+        text_mid(&mut self.fonts, pm, label, x + (w - tw) / 2.0, y + h / 2.0, px, 0x9A9A9A, Style::Regular);
+        w
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn entry_box(&mut self, pm: &mut PixmapMut, e: &Entry, hint: &str, x: f32, y: f32, w: f32, h: f32, focused: bool, act: Act) {
         let s = self.s as f32;
@@ -1160,7 +1172,7 @@ impl App {
             (
                 b.comp.clone(),
                 b.net.clone(),
-                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests),
+                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests, b.view.show_lines, b.view.line_origin().is_some()),
             )
         };
         let mut x = 8.0 * s;
@@ -1182,7 +1194,7 @@ impl App {
 
         // right group, laid out right-to-left so it hugs the window edge
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
-        let labels: [(String, bool, Act); 9] = [
+        let labels: [(String, bool, Act); 10] = [
             (format!("Mirror: {}", onoff(flags.0)), flags.0, Act::Mirror),
             ("Rotate L".to_string(), false, Act::RotL),
             ("Rotate R".to_string(), false, Act::RotR),
@@ -1190,6 +1202,7 @@ impl App {
             (format!("Tooltip: {}", onoff(flags.1)), flags.1, Act::Tooltip),
             (format!("Pads: {}", onoff(flags.2)), flags.2, Act::Pads),
             (format!("Test: {}", onoff(flags.5)), flags.5, Act::Tests),
+            (format!("Lines: {}", onoff(flags.6)), flags.6, Act::Lines),
             ("TOP".to_string(), flags.3, Act::Top),
             ("BOTTOM".to_string(), flags.4, Act::Bottom),
         ];
@@ -1199,7 +1212,12 @@ impl App {
         }
         let mut rx = (win_w - total).max(left_end);
         for (l, on, act) in labels.iter() {
-            let w = self.button(pm, l, rx, by, bh, *on, *act);
+            // Lines can only be switched while a net pin is picked.
+            let w = if *act == Act::Lines && !flags.7 {
+                self.disabled_button(pm, l, rx, by, bh)
+            } else {
+                self.button(pm, l, rx, by, bh, *on, *act)
+            };
             rx += w + 4.0 * s;
         }
 
@@ -1962,6 +1980,7 @@ impl App {
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             Act::Pads => self.on_board(toggle_pads),
             Act::Tests => self.on_board(toggle_tests),
+            Act::Lines => self.on_board(|b| b.view.show_lines = !b.view.show_lines),
             Act::Top => self.on_board(|b| b.view.set_layer(Layer::Top)),
             Act::Bottom => self.on_board(|b| b.view.set_layer(Layer::Bottom)),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
