@@ -110,6 +110,9 @@ pub struct BoardView {
     pub show_tests: bool,
     /// Straight lines from the picked pin to the rest of its net.
     pub show_lines: bool,
+    /// Like `show_lines`, but only the line to the nearest pin. At most one
+    /// of the two is on.
+    pub show_line1: bool,
     pub w: f64,
     pub h: f64,
     proj: Proj,
@@ -249,6 +252,7 @@ impl BoardView {
             show_all_pins: false,
             show_tests: false,
             show_lines: false,
+            show_line1: false,
             w: 100.0,
             h: 100.0,
             proj: Proj::default(),
@@ -1033,7 +1037,7 @@ impl BoardView {
         // Net components (yellow outline) and net pins (yellow dots).
         self.draw_net(pm, w, h);
 
-        if self.show_lines {
+        if self.show_lines || self.show_line1 {
             self.draw_net_lines(pm, w, h);
         }
 
@@ -1127,22 +1131,56 @@ impl BoardView {
         }
     }
 
-    /// The pin that net lines start from: a picked pin on the highlighted
-    /// net. Ground and very large nets get no lines (a solid mat of them
-    /// would hide the board).
-    pub fn line_origin(&self) -> Option<usize> {
+    /// The picked pin, when it sits on the highlighted net and that net has
+    /// somewhere else to go.
+    fn picked_on_net(&self) -> Option<usize> {
         let (net, pi) = (self.sel_net?, self.sel_pin?);
-        let pins = &self.board.net_pins[net];
-        let ok = self.board.pins[pi].net as usize == net
-            && pins.len() > 1
-            && pins.len() <= LINES_MAX_PINS
-            && !self.board.nets[net].to_ascii_uppercase().contains("GND");
+        (self.board.pins[pi].net as usize == net && self.board.net_pins[net].len() > 1).then_some(pi)
+    }
+
+    /// Where "Lines" starts from. Ground and very large nets get no lines (a
+    /// solid mat of them would hide the board).
+    pub fn line_origin(&self) -> Option<usize> {
+        let pi = self.picked_on_net()?;
+        let net = self.board.pins[pi].net as usize;
+        let ok = self.board.net_pins[net].len() <= LINES_MAX_PINS && !self.board.nets[net].to_ascii_uppercase().contains("GND");
         ok.then_some(pi)
+    }
+
+    /// Where "Lines 1" starts from: any net, since it draws only one line.
+    pub fn line1_origin(&self) -> Option<usize> {
+        self.picked_on_net()
+    }
+
+    /// The point to run a jumper wire to: the closest pin (or shown test
+    /// point) of the same net, on another part and on the same side of the
+    /// board if there is one. Returns its position and side.
+    fn nearest_on_net(&self, from: usize) -> Option<(f64, f64, Layer)> {
+        let a = &self.board.pins[from];
+        let side = self.board.components[a.comp as usize].layer;
+        let pins = self.board.net_pins.get(a.net as usize)?.iter().map(|&pi| pi as usize).filter(|&pi| pi != from).map(|pi| {
+            let p = &self.board.pins[pi];
+            (p.comp == a.comp, self.board.components[p.comp as usize].layer, p.x, p.y)
+        });
+        let tests = self
+            .board
+            .test_points
+            .iter()
+            .filter(|t| self.show_tests && t.net == a.net)
+            .map(|t| (false, t.layer, t.x, t.y));
+        pins.chain(tests)
+            .min_by(|i, j| {
+                let key = |t: &(bool, Layer, f64, f64)| (t.0, t.1 != side, (t.2 - a.x).hypot(t.3 - a.y));
+                let (x, y) = (key(i), key(j));
+                (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2))
+            })
+            .map(|t| (t.2, t.3, t.1))
     }
 
     /// Solid to pins on the side in view, dashed with a ring to the far side.
     fn draw_net_lines(&self, pm: &mut PixmapMut, w: f64, h: f64) {
-        let Some(from) = self.line_origin() else { return };
+        let origin = if self.show_line1 { self.line1_origin() } else { self.line_origin() };
+        let Some(from) = origin else { return };
         let net = self.board.pins[from].net as usize;
         let ppu = self.ppu();
         let at = |pi: usize| {
@@ -1161,7 +1199,8 @@ impl BoardView {
             if len < 1.0 {
                 return;
             }
-            if far {
+            // a single suggestion is always ringed so it stands out
+            if far || self.show_line1 {
                 ends.push_circle(b.0 as f32, b.1 as f32, LINE_END_R);
             }
             // Only the part inside the window, so a deep zoom stays cheap.
@@ -1182,14 +1221,29 @@ impl BoardView {
                 d += DASH_STEP;
             }
         };
-        for &pi in &self.board.net_pins[net] {
-            if pi as usize != from {
-                let (b, far) = at(pi as usize);
-                line(b, far);
+        if self.show_line1 {
+            if let Some((x, y, side)) = self.nearest_on_net(from) {
+                // prefer the drawn pad's position when the target is a pin
+                let pin = self.board.net_pins[net].iter().map(|&p| p as usize).find(|&p| {
+                    let q = &self.board.pins[p];
+                    p != from && q.x == x && q.y == y && self.board.components[q.comp as usize].layer == side
+                });
+                match pin {
+                    Some(pi) => {
+                        let (b, far) = at(pi);
+                        line(b, far);
+                    }
+                    None => line(self.project(x, y), side != self.layer),
+                }
             }
-        }
-        if self.show_tests {
-            for t in self.board.test_points.iter().filter(|t| t.net as usize == net) {
+        } else {
+            for &pi in &self.board.net_pins[net] {
+                if pi as usize != from {
+                    let (b, far) = at(pi as usize);
+                    line(b, far);
+                }
+            }
+            for t in self.board.test_points.iter().filter(|t| self.show_tests && t.net as usize == net) {
                 line(self.project(t.x, t.y), t.layer != self.layer);
             }
         }

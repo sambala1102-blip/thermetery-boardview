@@ -68,6 +68,7 @@ enum Act {
     Pads,
     Tests,
     Lines,
+    Line1,
     Top,
     Bottom,
     InfoTab(u8),
@@ -275,6 +276,8 @@ pub struct App {
     focus: Option<u8>,
     popup: Option<Popup>,
     panel_w: f64,
+    /// Horizontal padding of the buttons being drawn (tighter on narrow windows).
+    btn_pad: f32,
     sash_drag: Option<(f64, f64)>,
     thumb: Option<(u8, f32)>,
     thumbs: [Option<[f32; 6]>; 3], // x, y, h, track_y, track_h, (content-view)
@@ -625,6 +628,7 @@ impl App {
             focus: None,
             popup: None,
             panel_w: 135.0,
+            btn_pad: 20.0,
             sash_drag: None,
             thumb: None,
             thumbs: [None; 3],
@@ -1094,7 +1098,7 @@ impl App {
     fn button(&mut self, pm: &mut PixmapMut, label: &str, x: f32, y: f32, h: f32, on: bool, act: Act) -> f32 {
         let s = self.s as f32;
         let px = 12.0 * s;
-        let w = self.fonts.width(label, px, Style::Regular) + 20.0 * s;
+        let w = self.fonts.width(label, px, Style::Regular) + self.btn_pad;
         let hov = self.hovered(x, y, w, h);
         let (bg, bd) = if hov { (BTN_HOVER_BG, BTN_HOVER_BORDER) } else if on { (BTN_ON_BG, BTN_HOVER_BORDER) } else { (BTN_BG, BTN_BORDER) };
         gfx::fill_rect(pm, x, y, w, h, bg);
@@ -1109,7 +1113,7 @@ impl App {
     fn disabled_button(&mut self, pm: &mut PixmapMut, label: &str, x: f32, y: f32, h: f32) -> f32 {
         let px = 12.0 * self.s as f32;
         let tw = self.fonts.width(label, px, Style::Regular);
-        let w = tw + 20.0 * self.s as f32;
+        let w = tw + self.btn_pad;
         gfx::fill_rect(pm, x, y, w, h, FACE);
         gfx::stroke_rect(pm, x + 0.5, y + 0.5, w - 1.0, h - 1.0, BTN_BORDER);
         text_mid(&mut self.fonts, pm, label, x + (w - tw) / 2.0, y + h / 2.0, px, 0x9A9A9A, Style::Regular);
@@ -1172,7 +1176,7 @@ impl App {
             (
                 b.comp.clone(),
                 b.net.clone(),
-                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests, b.view.show_lines, b.view.line_origin().is_some()),
+                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests, b.view.show_lines, b.view.line_origin().is_some(), b.view.show_line1, b.view.line1_origin().is_some()),
             )
         };
         let mut x = 8.0 * s;
@@ -1194,7 +1198,7 @@ impl App {
 
         // right group, laid out right-to-left so it hugs the window edge
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
-        let labels: [(String, bool, Act); 10] = [
+        let labels: [(String, bool, Act); 11] = [
             (format!("Mirror: {}", onoff(flags.0)), flags.0, Act::Mirror),
             ("Rotate L".to_string(), false, Act::RotL),
             ("Rotate R".to_string(), false, Act::RotR),
@@ -1203,17 +1207,22 @@ impl App {
             (format!("Pads: {}", onoff(flags.2)), flags.2, Act::Pads),
             (format!("Test: {}", onoff(flags.5)), flags.5, Act::Tests),
             (format!("Lines: {}", onoff(flags.6)), flags.6, Act::Lines),
+            (format!("Lines 1: {}", onoff(flags.8)), flags.8, Act::Line1),
             ("TOP".to_string(), flags.3, Act::Top),
             ("BOTTOM".to_string(), flags.4, Act::Bottom),
         ];
-        let mut total = 8.0 * s;
+        let mut texts = 0.0;
         for (l, _, _) in &labels {
-            total += self.fonts.width(l, px, Style::Regular) + 20.0 * s + 4.0 * s;
+            texts += self.fonts.width(l, px, Style::Regular);
         }
+        let n = labels.len() as f32;
+        let room = win_w - left_end - 8.0 * s - texts - n * 4.0 * s;
+        self.btn_pad = (room / n).clamp(10.0 * s, 20.0 * s);
+        let total = 8.0 * s + texts + n * (self.btn_pad + 4.0 * s);
         let mut rx = (win_w - total).max(left_end);
         for (l, on, act) in labels.iter() {
             // Lines can only be switched while a net pin is picked.
-            let w = if *act == Act::Lines && !flags.7 {
+            let w = if (*act == Act::Lines && !flags.7) || (*act == Act::Line1 && !flags.9) {
                 self.disabled_button(pm, l, rx, by, bh)
             } else {
                 self.button(pm, l, rx, by, bh, *on, *act)
@@ -1603,6 +1612,7 @@ impl App {
         if n == 0 {
             text_mid(&mut self.fonts, pm, "No recent files yet \u{2014} use Browse\u{2026} or drop a board file here", lx + 10.0 * s, ry0 + 16.0 * s, px, 0x808080, Style::Regular);
         }
+        self.btn_pad = 20.0 * s;
         self.button(pm, "Browse\u{2026}", lx, ly + lh + 10.0 * s, 26.0 * s, false, Act::Browse);
         if !self.notice.is_empty() {
             let t = self.fonts.ellipsize(&self.notice.clone(), px, Style::Regular, win_w - 140.0 * s);
@@ -1980,7 +1990,14 @@ impl App {
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             Act::Pads => self.on_board(toggle_pads),
             Act::Tests => self.on_board(toggle_tests),
-            Act::Lines => self.on_board(|b| b.view.show_lines = !b.view.show_lines),
+            Act::Lines => self.on_board(|b| {
+                b.view.show_lines = !b.view.show_lines;
+                b.view.show_line1 = false;
+            }),
+            Act::Line1 => self.on_board(|b| {
+                b.view.show_line1 = !b.view.show_line1;
+                b.view.show_lines = false;
+            }),
             Act::Top => self.on_board(|b| b.view.set_layer(Layer::Top)),
             Act::Bottom => self.on_board(|b| b.view.set_layer(Layer::Bottom)),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
