@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 Thermetery Technology LLC
 
-//! Cadence Allegro 16.6 binary `.brd`: only what a boardview needs, that is
+//! Cadence Allegro 16.6 and 17.2 binary `.brd`: only what a boardview needs, that is
 //! components (name, side), their pins (number, position) and net names.
 //! Copper, vias, shapes, texts and rules are stepped over.
 //!
@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const MAGIC_166: u32 = 0x0013_1500;
+/// Releases 17.2 to 17.3 share one block layout.
+const MAGICS_172: std::ops::RangeInclusive<u32> = 0x0014_0400..=0x0014_0700;
 const STRINGS_AT: usize = 0x1200;
 /// Longest name kept; a damaged pointer must not copy megabytes per pin.
 const MAX_NAME: usize = 256;
@@ -47,19 +49,23 @@ fn word(d: &[u8], at: usize, i: usize) -> u32 {
 }
 
 /// Offset just past the block that starts at `at`, or None if its type or
-/// contents make no sense.
-fn block_end(d: &[u8], at: usize, x27_end: usize) -> Option<usize> {
+/// contents make no sense. 17.x files (`v17`) carry extra words in many types.
+fn block_end(d: &[u8], at: usize, x27_end: usize, v17: bool) -> Option<usize> {
     const W: usize = 4;
     let b = at + 4;
     let words = |n: usize| Some(b + n * W);
+    // `n` words in 16.6, `n + more` in 17.x.
+    let grown = |n: usize, more: usize| words(n + if v17 { more } else { 0 });
+    // Extra bytes a 17.x block has before the field being read.
+    let pad = |n: usize| if v17 { n * W } else { 0 };
     // `count` items of `size` bytes each, after a `head`-byte fixed part.
     let list = |head: usize, count: usize, size: usize| count.checked_mul(size)?.checked_add(b + head);
     match *d.get(at)? {
-        0x01 => words(19),
+        0x01 => grown(19, 1),
         0x03 => {
-            let sub = *d.get(b + 8)?;
-            let size = u16_at(d, b + 10)?;
-            let q = b + 12;
+            let sub = *d.get(b + 8 + pad(1))?;
+            let size = u16_at(d, b + 10 + pad(1))?;
+            let q = b + 12 + pad(2);
             match sub {
                 0x65 => Some(q),
                 0x64 | 0x66 | 0x67 | 0x6A => Some(q + 4),
@@ -72,49 +78,66 @@ fn block_end(d: &[u8], at: usize, x27_end: usize) -> Option<usize> {
                 _ => None,
             }
         }
-        0x04 | 0x26 => words(4),
-        0x05 => words(14),
-        0x06 | 0x2C | 0x2E => words(8),
-        0x07 | 0x0D | 0x15 | 0x16 | 0x17 | 0x20 | 0x22 => words(9),
-        0x08 | 0x11 => words(5),
-        0x09 => words(10),
-        0x0A => words(16),
-        0x0C => Some(b + 11 * W + 8),
-        0x0E => words(14),
-        0x0F => Some(b + 5 * W + 32),
-        0x10 | 0x14 | 0x2F | 0x34 => words(7),
+        0x04 => words(4),
+        0x05 => grown(14, 2),
+        0x06 => grown(8, 1),
+        0x07 => grown(9, 2),
+        0x08 => grown(5, 2),
+        0x09 => grown(10, 1),
+        0x0A => grown(16, 1),
+        0x0C => grown(13, 2),
+        0x0D => grown(9, 1),
+        0x0E => grown(14, 2),
+        0x0F => grown(13, 1),
+        0x10 => grown(7, 1),
+        0x11 => words(5),
         0x12 => words(6),
+        0x14 => grown(7, 1),
+        0x15..=0x17 => grown(9, 1),
         0x1A => words(21),
-        0x1B | 0x29 => words(13),
+        0x1B => grown(13, 1),
         0x1C => {
+            // Fixed header, then one record per drawn pad shape, then `n` extras.
             let n = *d.get(at + 2)? as usize;
-            let fixed = b + 12;
-            let layers = u16_at(d, fixed + 34)?;
-            let shapes = 11 + 3 * layers;
-            Some(fixed + 72 + shapes * 24 + (shapes - 1) * 4 + n * 32)
+            let layers = u16_at(d, b + if v17 { 40 } else { 46 })?;
+            Some(if v17 {
+                b + 188 + (21 + 4 * layers) * 36 + n * 40
+            } else {
+                let shapes = 11 + 3 * layers;
+                b + 84 + shapes * 24 + (shapes - 1) * 4 + n * 32
+            })
         }
-        0x1D => Some(b + 20 + 56 * u16_at(d, b + 18)? + 256 * u16_at(d, b + 16)?),
-        0x1E => list(20, align4(u32_at(d, b + 16)? as usize), 1),
-        0x1F => Some(b + 28 + 280 * u16_at(d, b + 22)?),
+        0x1D => Some(b + 20 + 56 * u16_at(d, b + 18)? + 256 * u16_at(d, b + 16)? + pad(1)),
+        0x1E => list(20 + pad(1), align4(u32_at(d, b + 16)? as usize), 1),
+        0x1F => Some(b + 28 + pad(1) + 280 * u16_at(d, b + 22)?),
+        0x20 => words(9),
         0x21 => (u32_at(d, b)? as usize).checked_add(at),
+        0x22 => grown(9, 1),
         0x23 => words(20),
-        0x24 | 0x38 => words(12),
+        0x24 => grown(12, 1),
+        0x26 => grown(4, 1),
         0x27 => x27_end.checked_sub(1),
-        0x28 => words(16),
+        0x28 => grown(16, 2),
+        0x29 => words(13),
         0x2A => Some(b + 4 + 12 * u16_at(d, at + 2)?),
-        0x2B => words(17),
-        0x2D => words(15),
-        0x30 => words(10),
+        0x2B => grown(17, 1),
+        0x2C => grown(8, 2),
+        0x2D => grown(15, 2),
+        0x2E => grown(8, 1),
+        0x2F => words(7),
+        0x30 => grown(10, 3),
         0x31 => Some(b + 20 + align4(u16_at(d, b + 18)?)),
-        0x32 => words(18),
-        0x33 => words(17),
+        0x32 => grown(18, 2),
+        0x33 => grown(17, 2),
+        0x34 => grown(7, 1),
         0x35 => Some(b + 120),
         0x36 => {
             let item = match u16_at(d, at + 2)? {
-                0x02 => 100,
-                0x03 | 0x08 => 32,
+                0x02 => 100 + pad(2),
+                0x03 => 32 + pad(8),
                 0x05 => 28,
-                0x06 => 208,
+                0x06 => if v17 { 8 } else { 208 },
+                0x08 => 32 + pad(8),
                 0x0B => 1016,
                 0x0C => 232,
                 0x0D => 200,
@@ -123,12 +146,13 @@ fn block_end(d: &[u8], at: usize, x27_end: usize) -> Option<usize> {
                 0x12 => 1052,
                 _ => return None,
             };
-            list(24, u32_at(d, b + 8)? as usize, item)
+            list(24 + pad(1), u32_at(d, b + 8 + pad(1))? as usize, item)
         }
         0x37 => list(24, u32_at(d, b + 12)? as usize, 4),
+        0x38 => words(12),
         0x39 => Some(b + 3 * W + 44),
         0x3A => words(3),
-        0x3B => list(168, align4(u32_at(d, b)? as usize), 1),
+        0x3B => list(172 + pad(1), align4(u32_at(d, b)? as usize), 1),
         0x3C => list(8, u32_at(d, b + 4)? as usize, 4),
         0x3E => words(10),
         _ => None,
@@ -154,8 +178,9 @@ fn natural_key(s: &str) -> (&str, u64) {
 
 pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
     let magic = u32_at(data, 0).unwrap_or(0) & 0xFFFF_FF00;
-    if magic != MAGIC_166 {
-        return Err(format!("{name}: only Allegro 16.6 boards are supported so far (this file is another version)"));
+    let v17 = MAGICS_172.contains(&magic);
+    if !v17 && magic != MAGIC_166 {
+        return Err(format!("{name}: only Allegro 16.6 and 17.2 boards are supported so far (this file is another version)"));
     }
     let damaged = || format!("{name}: Allegro file is damaged or cut short");
 
@@ -195,7 +220,7 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
 
     let mut blocks = Blocks::default();
     while p < data.len() && data[p] != 0 {
-        let end = block_end(data, p, x27_end).filter(|&e| e > p && e <= data.len()).ok_or_else(damaged)?;
+        let end = block_end(data, p, x27_end, v17).filter(|&e| e > p && e <= data.len()).ok_or_else(damaged)?;
         let key = u32_at(data, p + 4).unwrap_or(0);
         match data[p] {
             0x04 => {
@@ -219,25 +244,29 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
         p = end;
     }
 
+    // Word positions that moved in 17.x.
+    let (refdes_word, inst_word, first_pad_word) = if v17 { (6, 9, 11) } else { (4, 2, 9) };
+    let (next_pad_word, pad_word, box_word) = if v17 { (5, 8, 16) } else { (4, 7, 14) };
+
     let mut board = Board::default();
     let mut net_ids: HashMap<u32, u32> = HashMap::new(); // net block key -> index
     let mut seen: HashSet<u32> = HashSet::new(); // pads already taken
     let mut pins: Vec<(String, f64, f64, u32)> = Vec::new();
     let empty: Arc<str> = Arc::from("");
     for &at in &blocks.footprints {
-        let refdes = blocks.comp_inst.get(&word(data, at, 2)).map(|&i| string(word(data, i, 4))).unwrap_or_default();
+        let refdes = blocks.comp_inst.get(&word(data, at, inst_word)).map(|&i| string(word(data, i, refdes_word))).unwrap_or_default();
         if refdes.is_empty() {
             continue;
         }
         pins.clear();
-        let mut key = word(data, at, 9);
+        let mut key = word(data, at, first_pad_word);
         while let Some(&q) = blocks.placed_pad.get(&key) {
             if !seen.insert(key) {
                 break; // end of a damaged, looping list
             }
-            let number = blocks.pad.get(&word(data, q, 7)).map(|&i| string(word(data, i, 1))).unwrap_or_default();
+            let number = blocks.pad.get(&word(data, q, pad_word)).map(|&i| string(word(data, i, 1))).unwrap_or_default();
             // Bounding box of the pad in board coordinates.
-            let corner = |i: usize| f64::from(word(data, q, 14 + i) as i32) * scale;
+            let corner = |i: usize| f64::from(word(data, q, box_word + i) as i32) * scale;
             let x = (corner(0) + corner(2)) / 2.0;
             let y = (corner(1) + corner(3)) / 2.0;
             let mut net = NO_NET;
@@ -255,7 +284,7 @@ pub fn parse_bytes(data: &[u8], name: &str) -> Result<Board, String> {
                 }
             }
             pins.push((number, x, y, net));
-            key = word(data, q, 4);
+            key = word(data, q, next_pad_word);
         }
         if pins.is_empty() {
             continue;
