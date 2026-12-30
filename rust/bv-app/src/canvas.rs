@@ -93,6 +93,13 @@ pub enum TestHit {
     Part(usize),
 }
 
+/// Far end of the suggested jumper wire.
+#[derive(Clone, Copy)]
+pub enum JumperEnd {
+    Pin(usize),
+    Test(f64, f64),
+}
+
 pub struct BoardView {
     pub board: Board,
     pub zoom: f64,
@@ -108,10 +115,8 @@ pub struct BoardView {
     pub show_all_pins: bool,
     /// Stand-alone test points (probe points and parts without a frame).
     pub show_tests: bool,
-    /// Straight lines from the picked pin to the rest of its net.
-    pub show_lines: bool,
-    /// Like `show_lines`, but only the line to the nearest pin. At most one
-    /// of the two is on.
+    /// A line from the picked pin to the nearest point of its net on the
+    /// same side: where to run a jumper wire.
     pub show_line1: bool,
     pub w: f64,
     pub h: f64,
@@ -119,11 +124,6 @@ pub struct BoardView {
     /// Net-component cache: (net, layer) -> component indices.
     net_comp_cache: Option<(usize, Layer, Vec<usize>)>,
 }
-
-const LINES_MAX_PINS: usize = 50;
-const DASH_LEN: f64 = 7.0;
-const DASH_STEP: f64 = 13.0;
-const LINE_END_R: f32 = 4.0;
 
 /// Part of the segment a-b inside the w x h window, as two positions 0..1.
 fn clip_segment(a: (f64, f64), b: (f64, f64), w: f64, h: f64) -> Option<(f64, f64)> {
@@ -251,7 +251,6 @@ impl BoardView {
             hover_enabled: true,
             show_all_pins: false,
             show_tests: false,
-            show_lines: false,
             show_line1: false,
             w: 100.0,
             h: 100.0,
@@ -1037,8 +1036,8 @@ impl BoardView {
         // Net components (yellow outline) and net pins (yellow dots).
         self.draw_net(pm, w, h);
 
-        if self.show_lines || self.show_line1 {
-            self.draw_net_lines(pm, w, h);
+        if self.show_line1 {
+            self.draw_jumper_line(pm, w, h);
         }
 
         // Selected component's pads.
@@ -1131,127 +1130,57 @@ impl BoardView {
         }
     }
 
-    /// The picked pin, when it sits on the highlighted net and that net has
-    /// somewhere else to go.
-    fn picked_on_net(&self) -> Option<usize> {
-        let (net, pi) = (self.sel_net?, self.sel_pin?);
-        (self.board.pins[pi].net as usize == net && self.board.net_pins[net].len() > 1).then_some(pi)
-    }
-
-    /// Where "Lines" starts from. Ground and very large nets get no lines (a
-    /// solid mat of them would hide the board).
-    pub fn line_origin(&self) -> Option<usize> {
-        let pi = self.picked_on_net()?;
-        let net = self.board.pins[pi].net as usize;
-        let ok = self.board.net_pins[net].len() <= LINES_MAX_PINS && !self.board.nets[net].to_ascii_uppercase().contains("GND");
-        ok.then_some(pi)
-    }
-
-    /// Where "Lines 1" starts from: any net, since it draws only one line.
-    pub fn line1_origin(&self) -> Option<usize> {
-        self.picked_on_net()
-    }
-
-    /// The point to run a jumper wire to: the closest pin (or shown test
-    /// point) of the same net, on another part and on the same side of the
-    /// board if there is one. Returns its position and side.
-    fn nearest_on_net(&self, from: usize) -> Option<(f64, f64, Layer)> {
+    /// The picked pin and the point to run a jumper wire to: the closest pin
+    /// (or shown test point) of the same net, on another part and on the same
+    /// side of the board. Points on the far side are never suggested.
+    pub fn jumper(&self) -> Option<(usize, JumperEnd)> {
+        let (net, from) = (self.sel_net?, self.sel_pin?);
         let a = &self.board.pins[from];
+        if a.net as usize != net {
+            return None;
+        }
         let side = self.board.components[a.comp as usize].layer;
-        let pins = self.board.net_pins.get(a.net as usize)?.iter().map(|&pi| pi as usize).filter(|&pi| pi != from).map(|pi| {
+        let dist = |x: f64, y: f64| (x - a.x).hypot(y - a.y);
+        let pins = self.board.net_pins.get(net)?.iter().map(|&pi| pi as usize).filter_map(|pi| {
             let p = &self.board.pins[pi];
-            (p.comp == a.comp, self.board.components[p.comp as usize].layer, p.x, p.y)
+            let ok = p.comp != a.comp && self.board.components[p.comp as usize].layer == side;
+            ok.then(|| (dist(p.x, p.y), JumperEnd::Pin(pi)))
         });
         let tests = self
             .board
             .test_points
             .iter()
-            .filter(|t| self.show_tests && t.net == a.net)
-            .map(|t| (false, t.layer, t.x, t.y));
-        pins.chain(tests)
-            .min_by(|i, j| {
-                let key = |t: &(bool, Layer, f64, f64)| (t.0, t.1 != side, (t.2 - a.x).hypot(t.3 - a.y));
-                let (x, y) = (key(i), key(j));
-                (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2))
-            })
-            .map(|t| (t.2, t.3, t.1))
+            .filter(|t| self.show_tests && t.net == a.net && t.layer == side)
+            .map(|t| (dist(t.x, t.y), JumperEnd::Test(t.x, t.y)));
+        pins.chain(tests).min_by(|i, j| i.0.total_cmp(&j.0)).map(|(_, end)| (from, end))
     }
 
-    /// Solid to pins on the side in view, dashed with a ring to the far side.
-    fn draw_net_lines(&self, pm: &mut PixmapMut, w: f64, h: f64) {
-        let origin = if self.show_line1 { self.line1_origin() } else { self.line_origin() };
-        let Some(from) = origin else { return };
-        let net = self.board.pins[from].net as usize;
+    /// Drawn only while the side holding the picked pin is in view.
+    fn draw_jumper_line(&self, pm: &mut PixmapMut, w: f64, h: f64) {
+        let Some((from, end)) = self.jumper() else { return };
         let ppu = self.ppu();
         let at = |pi: usize| {
             let p = &self.board.pins[pi];
             let ci = p.comp as usize;
             let ring = pad_radius_px(self.pad_pitch_of(ci), ppu, self.pad_floor(), PAD_PITCH_FRAC_ALL);
-            let far = self.board.components[ci].layer != self.layer;
-            (self.pin_screen(&self.frame_of(ci), p.x, p.y, ring), far)
+            self.pin_screen(&self.frame_of(ci), p.x, p.y, ring)
         };
-        let (a, a_far) = at(from);
-        let mut solid = PathBuilder::new();
-        let mut dashed = PathBuilder::new();
-        let mut ends = PathBuilder::new();
-        let mut line = |b: (f64, f64), far: bool| {
-            let len = (b.0 - a.0).hypot(b.1 - a.1);
-            if len < 1.0 {
-                return;
-            }
-            // a single suggestion is always ringed so it stands out
-            if far || self.show_line1 {
-                ends.push_circle(b.0 as f32, b.1 as f32, LINE_END_R);
-            }
-            // Only the part inside the window, so a deep zoom stays cheap.
-            let Some((t0, t1)) = clip_segment(a, b, w, h) else { return };
-            let point = |t: f64| ((a.0 + (b.0 - a.0) * t) as f32, (a.1 + (b.1 - a.1) * t) as f32);
-            let seg = |pb: &mut PathBuilder, s: f64, e: f64| {
-                let (p, q) = (point(s), point(e));
-                pb.move_to(p.0, p.1);
-                pb.line_to(q.0, q.1);
-            };
-            if !far {
-                seg(&mut solid, t0, t1);
-                return;
-            }
-            let mut d = (t0 * len / DASH_STEP).floor() * DASH_STEP;
-            while d < t1 * len {
-                seg(&mut dashed, d / len, ((d + DASH_LEN) / len).min(1.0));
-                d += DASH_STEP;
-            }
+        if self.board.components[self.board.pins[from].comp as usize].layer != self.layer {
+            return;
+        }
+        let a = at(from);
+        let b = match end {
+            JumperEnd::Pin(pi) => at(pi),
+            JumperEnd::Test(x, y) => self.project(x, y),
         };
-        if self.show_line1 {
-            if let Some((x, y, side)) = self.nearest_on_net(from) {
-                // prefer the drawn pad's position when the target is a pin
-                let pin = self.board.net_pins[net].iter().map(|&p| p as usize).find(|&p| {
-                    let q = &self.board.pins[p];
-                    p != from && q.x == x && q.y == y && self.board.components[q.comp as usize].layer == side
-                });
-                match pin {
-                    Some(pi) => {
-                        let (b, far) = at(pi);
-                        line(b, far);
-                    }
-                    None => line(self.project(x, y), side != self.layer),
-                }
-            }
-        } else {
-            for &pi in &self.board.net_pins[net] {
-                if pi as usize != from {
-                    let (b, far) = at(pi as usize);
-                    line(b, far);
-                }
-            }
-            for t in self.board.test_points.iter().filter(|t| self.show_tests && t.net as usize == net) {
-                line(self.project(t.x, t.y), t.layer != self.layer);
-            }
-        }
-        // the starting pin itself may be on the far side after a flip
-        if a_far {
-            ends.push_circle(a.0 as f32, a.1 as f32, LINE_END_R);
-        }
-        for path in [solid.finish(), dashed.finish(), ends.finish()].into_iter().flatten() {
+        // Only the part inside the window, so a deep zoom stays cheap.
+        let Some((t0, t1)) = clip_segment(a, b, w, h) else { return };
+        let point = |t: f64| ((a.0 + (b.0 - a.0) * t) as f32, (a.1 + (b.1 - a.1) * t) as f32);
+        let (p, q) = (point(t0), point(t1));
+        let mut line = PathBuilder::new();
+        line.move_to(p.0, p.1);
+        line.line_to(q.0, q.1);
+        if let Some(path) = line.finish() {
             gfx::stroke_path(pm, &path, 1.0, NET_PIN, true);
         }
     }

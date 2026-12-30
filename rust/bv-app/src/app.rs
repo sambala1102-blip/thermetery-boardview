@@ -67,7 +67,6 @@ enum Act {
     Tooltip,
     Pads,
     Tests,
-    Lines,
     Line1,
     Top,
     Bottom,
@@ -1176,7 +1175,7 @@ impl App {
             (
                 b.comp.clone(),
                 b.net.clone(),
-                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests, b.view.show_lines, b.view.line_origin().is_some(), b.view.show_line1, b.view.line1_origin().is_some()),
+                (b.view.is_mirrored(), b.view.hover_enabled, b.pads, b.view.layer == Layer::Top, b.view.layer == Layer::Bottom, b.tests, b.view.show_line1, b.view.jumper().is_some()),
             )
         };
         let mut x = 8.0 * s;
@@ -1198,7 +1197,7 @@ impl App {
 
         // right group, laid out right-to-left so it hugs the window edge
         let onoff = |b: bool| if b { "ON" } else { "OFF" };
-        let labels: [(String, bool, Act); 11] = [
+        let labels: [(String, bool, Act); 10] = [
             (format!("Mirror: {}", onoff(flags.0)), flags.0, Act::Mirror),
             ("Rotate L".to_string(), false, Act::RotL),
             ("Rotate R".to_string(), false, Act::RotR),
@@ -1206,8 +1205,7 @@ impl App {
             (format!("Tooltip: {}", onoff(flags.1)), flags.1, Act::Tooltip),
             (format!("Pads: {}", onoff(flags.2)), flags.2, Act::Pads),
             (format!("Test: {}", onoff(flags.5)), flags.5, Act::Tests),
-            (format!("Lines: {}", onoff(flags.6)), flags.6, Act::Lines),
-            (format!("Lines 1: {}", onoff(flags.8)), flags.8, Act::Line1),
+            (format!("Lines 1: {}", onoff(flags.6)), flags.6, Act::Line1),
             ("TOP".to_string(), flags.3, Act::Top),
             ("BOTTOM".to_string(), flags.4, Act::Bottom),
         ];
@@ -1221,8 +1219,8 @@ impl App {
         let total = 8.0 * s + texts + n * (self.btn_pad + 4.0 * s);
         let mut rx = (win_w - total).max(left_end);
         for (l, on, act) in labels.iter() {
-            // Lines can only be switched while a net pin is picked.
-            let w = if (*act == Act::Lines && !flags.7) || (*act == Act::Line1 && !flags.9) {
+            // Only usable while a pin with a point to jumper to is picked.
+            let w = if *act == Act::Line1 && !flags.7 {
                 self.disabled_button(pm, l, rx, by, bh)
             } else {
                 self.button(pm, l, rx, by, bh, *on, *act)
@@ -1990,14 +1988,7 @@ impl App {
             Act::Tooltip => self.on_board(|b| b.view.hover_enabled = !b.view.hover_enabled),
             Act::Pads => self.on_board(toggle_pads),
             Act::Tests => self.on_board(toggle_tests),
-            Act::Lines => self.on_board(|b| {
-                b.view.show_lines = !b.view.show_lines;
-                b.view.show_line1 = false;
-            }),
-            Act::Line1 => self.on_board(|b| {
-                b.view.show_line1 = !b.view.show_line1;
-                b.view.show_lines = false;
-            }),
+            Act::Line1 => self.on_board(|b| b.view.show_line1 = !b.view.show_line1),
             Act::Top => self.on_board(|b| b.view.set_layer(Layer::Top)),
             Act::Bottom => self.on_board(|b| b.view.set_layer(Layer::Bottom)),
             Act::InfoTab(i) => self.on_board(|b| b.info_tab = i),
@@ -2553,7 +2544,10 @@ fn pick_file() -> Option<PathBuf> {
     ofn.lpstrTitle = title.as_ptr();
     // OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR
     ofn.Flags = 0x0000_1000 | 0x0000_0800 | 0x0008_0000 | 0x0000_0008;
+    // A later launch must not take a window showing this dialog for hung.
+    crate::instance::IN_DIALOG.store(true, std::sync::atomic::Ordering::SeqCst);
     let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    crate::instance::IN_DIALOG.store(false, std::sync::atomic::Ordering::SeqCst);
     if ok == 0 {
         return None;
     }

@@ -9,10 +9,12 @@
 mod app;
 mod canvas;
 mod gfx;
+mod instance;
 mod clip;
 mod text;
 
 use app::{App, NamedK};
+use instance::{Claim, OpenRequest};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,7 +34,8 @@ struct Gfx {
 struct Shell {
     gfx: Option<Gfx>,
     app: Option<App>,
-    initial: Option<PathBuf>,
+    /// Files to open once the window exists.
+    pending: Vec<PathBuf>,
     mods: ModifiersState,
     cursor: (f64, f64),
     last_title: String,
@@ -79,6 +82,14 @@ impl Shell {
         }
     }
 
+    /// Open each file in a tab (one already open is just selected).
+    fn open_pending(&mut self) {
+        let Some(app) = self.app.as_mut() else { return };
+        for p in std::mem::take(&mut self.pending) {
+            app.guard(|a| a.open_path(p));
+        }
+    }
+
     fn request_redraw(&self) {
         if let Some(g) = &self.gfx {
             g.window.request_redraw();
@@ -86,7 +97,19 @@ impl Shell {
     }
 }
 
-impl ApplicationHandler for Shell {
+impl ApplicationHandler<OpenRequest> for Shell {
+    /// A later launch handed us its files.
+    fn user_event(&mut self, _el: &ActiveEventLoop, request: OpenRequest) {
+        let _ = request.taken.send(());
+        self.pending.extend(request.paths);
+        self.open_pending();
+        if let Some(g) = &self.gfx {
+            g.window.set_minimized(false);
+            g.window.focus_window();
+        }
+        self.request_redraw();
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -117,10 +140,8 @@ impl ApplicationHandler for Shell {
         let size = window.inner_size();
         let mut app = App::new(None);
         app.resize(size.width, size.height, window.scale_factor());
-        if let Some(p) = self.initial.take() {
-            app.guard(|a| a.open_path(p));
-        }
         self.app = Some(app);
+        self.open_pending();
         self.gfx = Some(Gfx { window, surface });
         self.request_redraw();
     }
@@ -227,13 +248,26 @@ impl ApplicationHandler for Shell {
 
 fn main() {
     app::install_panic_hook();
-    let initial = std::env::args_os().nth(1).map(PathBuf::from);
-    let Ok(event_loop) = EventLoop::new() else { return };
+    // Absolute, because the running instance has its own working folder.
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(|a| std::path::absolute(&a).unwrap_or_else(|_| PathBuf::from(a)))
+        .collect();
+    let server = match instance::claim(&paths) {
+        Claim::HandedOver => return,
+        Claim::First(server) => Some(server),
+        Claim::Alone => None,
+    };
+    let Ok(event_loop) = EventLoop::<OpenRequest>::with_user_event().build() else { return };
+    if let Some(server) = server {
+        let proxy = event_loop.create_proxy();
+        instance::serve(server, move |request| proxy.send_event(request).is_ok());
+    }
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut shell = Shell {
         gfx: None,
         app: None,
-        initial,
+        pending: paths,
         mods: ModifiersState::default(),
         cursor: (0.0, 0.0),
         last_title: String::new(),
